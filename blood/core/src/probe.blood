@@ -1,0 +1,68 @@
+namespace lilt_core
+
+@repr(C) @derive(Copy, Eq)
+pub struct SystemStats {
+    pub busy: u64 = 0
+    pub kernel: u64 = 0
+    pub idle: u64 = 0
+    pub used: u64 = 0
+    pub wired: u64 = 0
+    pub compressed: u64 = 0
+    pub total: u64 = 0
+    pub swap: u64 = 18446744073709551615
+    pub free_disk: u64 = 0
+    pub disk_size: u64 = 0
+    pub battery: i32 = -1
+    pub charging: i32 = 0
+    pub plugged: i32 = 0
+}
+
+@repr(C)
+pub struct TaskStats {
+    pub pid: i32 = 0
+    pub birth: u64 = 0
+    pub cpu: u64 = 0
+    pub footprint: u64 = 0
+    pub read_bytes: u64 = 0
+    pub write_bytes: u64 = 0
+    pub name: [u8; 128] = [0; 128]
+}
+
+@repr(C) @derive(Copy)
+pub struct LinkStats {
+    pub name: [u8; 32] = [0; 32]
+    pub incoming: u64 = 0
+    pub outgoing: u64 = 0
+}
+
+@repr(C)
+pub struct DeviceStats {
+    pub registry_id: u64 = 0
+    pub read_bytes: u64 = 0
+    pub write_bytes: u64 = 0
+    pub size: u64 = 0
+    pub name: [u8; 64] = [0; 64]
+}
+
+pub extern service Probe {
+    fn system_stats() -> SystemStats = "systemStats"
+    fn task_stats(@ptr mut rows: [TaskStats], capacity: i32, mut visible: i32) -> i32 = "taskStats"
+    fn link_stats(@ptr mut rows: [LinkStats], capacity: i32) -> i32 = "linkStats"
+    fn device_stats(@ptr mut rows: [DeviceStats], capacity: i32) -> i32 = "deviceStats"
+    fn seconds_per_tick() -> f64 = "secondsPerTick"
+    fn uptime_s() -> f64 = "lilt_uptime_s"
+    fn wall_s() -> f64 = "lilt_wall_s"
+    fn thermal_state() -> i32 = "lilt_thermal_state"
+    fn processor_count() -> i32 = "lilt_processor_count"
+    fn self_phys_footprint() -> u64 = "lilt_self_phys_footprint"
+    fn self_pid() -> i32 = "lilt_self_pid"
+}
+
+pub fn c_bytes_to_str(buf: [u8]) -> str {
+    let end: u64 = 0
+    while end < buf.len() && buf[end] != 0 {
+        end += 1
+    }
+    if end == 0 { return "" }
+    std.text.from_utf8_slice(buf[0..end]) ?? std.text.from_utf8_lossy(buf[0..end])
+}

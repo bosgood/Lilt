@@ -1,0 +1,858 @@
+namespace lilt_core
+
+@derive(Copy, Eq, Hash)
+pub enum Metric {
+    Cpu
+    Memory
+    Disk
+    Network
+}
+
+pub const ALL_METRICS: [Metric; 4] = [Metric.Cpu, Metric.Memory, Metric.Disk, Metric.Network]
+
+pub fn Metric.index(m: Metric) -> u64 {
+    match m {
+        Metric.Cpu => 0,
+        Metric.Memory => 1,
+        Metric.Disk => 2,
+        Metric.Network => 3,
+    }
+}
+
+pub fn Metric.is_percent(m: Metric) -> bool {
+    m is .Cpu | .Memory
+}
+
+pub fn Metric.name(m: Metric) -> str {
+    match m {
+        Metric.Cpu => "CPU",
+        Metric.Memory => "Memory",
+        Metric.Disk => "Disk",
+        Metric.Network => "Network",
+    }
+}
+
+pub fn Metric.title(m: Metric) -> str {
+    match m {
+        Metric.Cpu => "CPU usage",
+        Metric.Memory => "Memory used",
+        Metric.Disk => "Process disk I/O",
+        Metric.Network => "Network traffic",
+    }
+}
+
+pub fn Metric.format(m: Metric, v: Option<f64>) -> str {
+    let .Some(val) = v else { return "–" }
+    if m.is_percent() {
+        format_percent(val)
+    } else {
+        let s = format_bytes(val, false)
+        let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+        out.push_str(s)
+        out.push_str("/s")
+        out.to_str() ?? ""
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ThermalState {
+    Nominal
+    Fair
+    Serious
+    Critical
+}
+
+pub fn ThermalState.from_raw(raw: i32) -> ThermalState {
+    match raw {
+        0 => ThermalState.Nominal,
+        1 => ThermalState.Fair,
+        2 => ThermalState.Serious,
+        _ => ThermalState.Critical,
+    }
+}
+
+pub fn ThermalState.label(t: ThermalState) -> str {
+    match t {
+        ThermalState.Nominal => "Normal",
+        ThermalState.Fair => "Warm",
+        ThermalState.Serious => "Serious",
+        ThermalState.Critical => "Critical",
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Counts {
+    pub first: u64 = 0
+    pub second: u64 = 0
+}
+
+pub fn Counts.delta(c: Counts, old: Option<Counts>) -> Option<(f64, f64)> {
+    let .Some(o) = old else { return .None }
+    if c.first < o.first || c.second < o.second { return .None }
+    .Some(((c.first - o.first).to_f64(), (c.second - o.second).to_f64()))
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Identity {
+    pub pid: i32
+    pub birth: u64
+}
+
+pub struct TaskReading {
+    pub name: str
+    pub cpu: u64
+    pub memory: u64
+    pub disk: Counts
+}
+
+pub struct Device {
+    pub label: str
+    pub counts: Counts
+}
+
+pub fn collect_devices() -> Map<u64, Device> needs { Probe } {
+    let results: Map<u64, Device> = Map.with_capacity(8)
+    let buf: Vec<DeviceStats> = Vec.filled(64, DeviceStats {})
+    let count = Probe.device_stats(mut buf, 64)
+    if count <= 0 { return results }
+    let limit = count.to_u64()
+    for i in 0..limit {
+        let d = buf[i]
+        let name = c_bytes_to_str(d.name)
+        let label = if d.size > 0 {
+            let sz = format_bytes(d.size.to_f64(), false)
+            "$name · $sz"
+        } else {
+            name
+        }
+        results.insert(
+            d.registry_id,
+            Device { label, counts: Counts { first: d.read_bytes, second: d.write_bytes } },
+        )
+    }
+    results
+}
+
+pub struct Reading {
+    pub time: f64
+    pub system: SystemStats
+    pub tasks: Map<Identity, TaskReading>
+    pub links: Map<str, Counts>
+    pub devices: Map<u64, Device>
+    pub traffic: Map<i32, Counts>
+    pub traffic_time: Option<f64> = .None
+    pub visible: i32 = 0
+    pub thermal: ThermalState = ThermalState.Nominal
+}
+
+pub fn Reading.empty(time: f64, system: SystemStats) -> Reading {
+    Reading {
+        time,
+        system,
+        tasks: Map.new(),
+        links: Map.new(),
+        devices: Map.new(),
+        traffic: Map.new(),
+    }
+}
+
+pub struct Collector {
+    priv task_buf: Vec<TaskStats>
+    priv link_buf: Vec<LinkStats>
+    priv dev_buf: Vec<DeviceStats>
+}
+
+pub fn Collector.new() -> Collector {
+    Collector {
+        task_buf: Vec.filled(8192, TaskStats {}),
+        link_buf: Vec.filled(64, LinkStats {}),
+        dev_buf: Vec.filled(64, DeviceStats {}),
+    }
+}
+
+pub fn Collector.collect(mut c: Collector) -> Reading needs { Probe } {
+    let time = Probe.uptime_s()
+    let system = Probe.system_stats()
+    let visible: i32 = 0
+    let count = Probe.task_stats(mut c.task_buf, 8192, mut visible)
+    let task_n = if count > 0 { count.to_u64() } else { 0 }
+    let tasks: Map<Identity, TaskReading> = Map.with_capacity(task_n)
+    for i in 0..task_n {
+        let t = c.task_buf[i]
+        let raw_name = c_bytes_to_str(t.name)
+        let name = if raw_name.is_empty() { "Process ${t.pid}" } else { raw_name }
+        tasks.insert(
+            Identity { pid: t.pid, birth: t.birth },
+            TaskReading {
+                name,
+                cpu: t.cpu,
+                memory: t.footprint,
+                disk: Counts { first: t.read_bytes, second: t.write_bytes },
+            },
+        )
+    }
+    let link_count = Probe.link_stats(mut c.link_buf, 64)
+    let link_n = if link_count > 0 { link_count.to_u64() } else { 0 }
+    let links: Map<str, Counts> = Map.with_capacity(link_n)
+    for i in 0..link_n {
+        let l = c.link_buf[i]
+        let name = c_bytes_to_str(l.name)
+        links.insert(name, Counts { first: l.incoming, second: l.outgoing })
+    }
+    let dev_count = Probe.device_stats(mut c.dev_buf, 64)
+    let dev_n = if dev_count > 0 { dev_count.to_u64() } else { 0 }
+    let devices: Map<u64, Device> = Map.with_capacity(dev_n)
+    for i in 0..dev_n {
+        let d = c.dev_buf[i]
+        let name = c_bytes_to_str(d.name)
+        let label = if d.size > 0 {
+            let sz = format_bytes(d.size.to_f64(), false)
+            "$name · $sz"
+        } else {
+            name
+        }
+        devices.insert(
+            d.registry_id,
+            Device { label, counts: Counts { first: d.read_bytes, second: d.write_bytes } },
+        )
+    }
+    let thermal = ThermalState.from_raw(Probe.thermal_state())
+    Reading {
+        time,
+        system,
+        tasks,
+        links,
+        devices,
+        traffic: Map.new(),
+        traffic_time: .None,
+        visible,
+        thermal,
+    }
+}
+
+pub fn Reading.collect() -> Reading needs { Probe } {
+    let c = Collector.new()
+    c.collect()
+}
+
+pub struct Row {
+    pub name: str
+    pub id: Option<Identity>
+    pub cpu: Option<f64>
+    pub memory: f64
+    pub rates: Option<(f64, f64)>
+}
+
+pub fn Row.clone_row(r: Row) -> Row {
+    Row { name: r.name.clone(), id: r.id, cpu: r.cpu, memory: r.memory, rates: r.rates }
+}
+
+pub fn Row.total(r: Row) -> Option<f64> {
+    match r.rates {
+        .Some(p) => .Some(p.0 + p.1),
+        .None => .None,
+    }
+}
+
+pub fn Row.score(r: Row, metric: Metric) -> Option<f64> {
+    match metric {
+        Metric.Cpu => r.cpu,
+        Metric.Memory => .Some(r.memory),
+        Metric.Disk | Metric.Network => r.total(),
+    }
+}
+
+pub fn Row.key(r: Row) -> str {
+    match r.id {
+        .Some(id) => "${id.pid}-${id.birth}",
+        .None => r.name.clone(),
+    }
+}
+
+priv fn str_less(a: str, b: str) -> bool {
+    let ba: [u8] = a
+    let bb: [u8] = b
+    let n = if ba.len() < bb.len() { ba.len() } else { bb.len() }
+    for i in 0..n {
+        if ba[i] != bb[i] { return ba[i] < bb[i] }
+    }
+    ba.len() < bb.len()
+}
+
+priv fn precedes(
+    score: f64,
+    name: str,
+    pid: i32,
+    other_score: f64,
+    other_name: str,
+    other_pid: i32,
+) -> bool {
+    if score != other_score { return score > other_score }
+    if name != other_name { return str_less(name, other_name) }
+    pid < other_pid
+}
+
+priv fn insert_ranked(
+    mut top: Vec<Row>,
+    metric: Metric,
+    score: f64,
+    name: str,
+    id: Option<Identity>,
+    cpu: Option<f64>,
+    memory: f64,
+    rates: Option<(f64, f64)>,
+) {
+    let pid = match id { .Some(k) => k.pid, .None => 0 }
+    if top.len() == 20 {
+        let last_score = top[19].score(metric) ?? 0.0
+        let last_pid = match top[19].id { .Some(k) => k.pid, .None => 0 }
+        if !precedes(score, name, pid, last_score, top[19].name, last_pid) {
+            return
+        }
+        top.truncate(19)
+    }
+    let idx = top.len()
+    while idx > 0 {
+        let prev_score = top[idx - 1].score(metric) ?? 0.0
+        let prev_pid = match top[idx - 1].id { .Some(k) => k.pid, .None => 0 }
+        if precedes(score, name, pid, prev_score, top[idx - 1].name, prev_pid) {
+            idx -= 1
+        } else {
+            break
+        }
+    }
+    let row = Row { name: name.clone(), id, cpu, memory, rates }
+    let pos = top.len()
+    top.push(move row)
+    while pos > idx {
+        let prev = pos - 1
+        top.swap(pos, prev)
+        pos = prev
+    }
+}
+
+pub struct Frame {
+    pub date: f64
+    pub system: SystemStats
+    pub thermal: ThermalState
+    pub coverage: str
+    pub values: [Option<f64>; 4]
+    pub pairs: [Option<(f64, f64)>; 4]
+    pub cpu_leaders: Vec<Row>
+    pub mem_leaders: Vec<Row>
+    pub disk_leaders: Vec<Row>
+    pub net_leaders: Vec<Row>
+    pub devices: Vec<Row>
+    pub network_tasks: Vec<Row>
+    pub task_traffic: Option<f64>
+    pub kernel_share: Option<f64>
+    pub device_pair: Option<(f64, f64)>
+}
+
+priv fn clone_rows(rows: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = Vec.with_capacity(rows.len())
+    for r in rows { out.push(r.clone_row()) }
+    out
+}
+
+pub fn Frame.clone_frame(f: Frame) -> Frame {
+    Frame {
+        date: f.date,
+        system: f.system,
+        thermal: f.thermal,
+        coverage: f.coverage.clone(),
+        values: f.values,
+        pairs: f.pairs,
+        cpu_leaders: clone_rows(f.cpu_leaders),
+        mem_leaders: clone_rows(f.mem_leaders),
+        disk_leaders: clone_rows(f.disk_leaders),
+        net_leaders: clone_rows(f.net_leaders),
+        devices: clone_rows(f.devices),
+        network_tasks: clone_rows(f.network_tasks),
+        task_traffic: f.task_traffic,
+        kernel_share: f.kernel_share,
+        device_pair: f.device_pair,
+    }
+}
+
+pub fn Frame.device_total(f: Frame) -> Option<f64> {
+    match f.device_pair {
+        .Some(p) => .Some(p.0 + p.1),
+        .None => .None,
+    }
+}
+
+pub fn Frame.value(f: Frame, metric: Metric, devices: bool) -> Option<f64> {
+    if metric is .Disk && devices {
+        f.device_total()
+    } else {
+        f.values[metric.index()]
+    }
+}
+
+pub fn Frame.pair(f: Frame, metric: Metric, devices: bool) -> Option<(f64, f64)> {
+    if metric is .Disk && devices {
+        f.device_pair
+    } else {
+        f.pairs[metric.index()]
+    }
+}
+
+pub fn Frame.leaders(f: Frame, metric: Metric) -> view Vec<Row> {
+    match metric {
+        Metric.Cpu => f.cpu_leaders,
+        Metric.Memory => f.mem_leaders,
+        Metric.Disk => f.disk_leaders,
+        Metric.Network => f.net_leaders,
+    }
+}
+
+pub fn Frame.layers(f: Frame, metric: Metric, devices: bool) -> Vec<f64> {
+    let .Some(total) = f.value(metric, devices) else { return [] }
+    match metric {
+        Metric.Cpu => {
+            let .Some(ks) = f.kernel_share else { return [] }
+            [total - ks, ks]
+        },
+        Metric.Memory => {
+            if f.system.used == 0 { return [0.0, 0.0, 0.0] }
+            let scale = total / f.system.used.to_f64()
+            let wired = f.system.wired.to_f64() * scale
+            let compressed = f.system.compressed.to_f64() * scale
+            let anon = total - wired - compressed
+            [if anon > 0.0 { anon } else { 0.0 }, wired, compressed]
+        },
+        Metric.Disk | Metric.Network => {
+            let .Some(pair) = f.pair(metric, devices) else { return [] }
+            [pair.0, pair.1]
+        },
+    }
+}
+
+pub const CADENCE_TICK: i32 = 3
+pub const CADENCE_GAP_LIMIT: f64 = 15.0
+
+pub fn valid_interval(dt: f64) -> bool {
+    dt >= 0.1 && dt < CADENCE_GAP_LIMIT
+}
+
+pub fn Frame.compute(now: Reading, previous: Option<view Reading>, date: f64, tick: f64) -> Frame {
+    let system = now.system
+    let coverage = if now.visible <= 0 {
+        "Process list unavailable"
+    } else {
+        "${now.tasks.len()} of ${now.visible} processes visible"
+    }
+    let dt = match previous {
+        .Some(p) => now.time - p.time,
+        .None => 0.0,
+    }
+    let old_opt: Option<view Reading> = if valid_interval(dt) { previous } else { .None }
+
+    let values: [Option<f64>; 4] = [.None, .None, .None, .None]
+    let pairs: [Option<(f64, f64)>; 4] = [.None, .None, .None, .None]
+    let kernel_share: Option<f64> = .None
+
+    if system.total > 0 {
+        let pct = 100.0 * system.used.to_f64() / system.total.to_f64()
+        values[1] = .Some(if pct < 100.0 { pct } else { 100.0 })
+    }
+
+    if old_opt is .Some(old) {
+        if old.system.busy + old.system.idle > 0 {
+            let cur_cpu = Counts { first: system.busy, second: system.idle }
+            let old_cpu = Counts { first: old.system.busy, second: old.system.idle }
+            if cur_cpu.delta(.Some(old_cpu)) is .Some(d) {
+                let total_ticks = d.0 + d.1
+                if total_ticks > 0.0 {
+                    values[0] = .Some(100.0 * d.0 / total_ticks)
+                    if system.kernel >= old.system.kernel {
+                        let k = (system.kernel - old.system.kernel).to_f64()
+                        let capped = if k < d.0 { k } else { d.0 }
+                        kernel_share = .Some(100.0 * capped / total_ticks)
+                    }
+                }
+            }
+        }
+    }
+
+    let cpu_leaders: Vec<Row> = Vec.with_capacity(20)
+    let mem_leaders: Vec<Row> = Vec.with_capacity(20)
+    let disk_leaders: Vec<Row> = Vec.with_capacity(20)
+    let network_tasks: Vec<Row> = Vec.with_capacity(20)
+
+    let disk_r_sum = 0.0
+    let disk_w_sum = 0.0
+    let disk_measured = false
+
+    let net_d_sum = 0.0
+    let net_u_sum = 0.0
+    let net_measured = false
+
+    let traffic_dt = match old_opt {
+        .Some(old) => (now.traffic_time ?? now.time) - (old.traffic_time ?? old.time),
+        .None => 0.0,
+    }
+    let valid_traffic = old_opt.is_some() && valid_interval(traffic_dt)
+
+    let keys = now.tasks.keys_view()
+    let vals = now.tasks.values_view()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let t = vals[i]
+        let mem_f = t.memory.to_f64()
+
+        let cpu_load: Option<f64> = .None
+        let disk_rates: Option<(f64, f64)> = .None
+        let matched_prior = false
+
+        if old_opt is .Some(old) {
+            if old.tasks.get_view(key) is .Some(p) {
+                matched_prior = true
+                if t.cpu >= p.cpu {
+                    cpu_load = .Some((t.cpu - p.cpu).to_f64() * tick * 100.0 / dt)
+                }
+                if t.disk.delta(.Some(p.disk)) is .Some(dd) {
+                    let r_rate = dd.0 / dt
+                    let w_rate = dd.1 / dt
+                    disk_rates = .Some((r_rate, w_rate))
+                    disk_measured = true
+                    disk_r_sum += r_rate
+                    disk_w_sum += w_rate
+                }
+            }
+        }
+
+        if cpu_load is .Some(c) {
+            insert_ranked(mut cpu_leaders, .Cpu, c, t.name, .Some(key), cpu_load, mem_f, disk_rates)
+        }
+        insert_ranked(mut mem_leaders, .Memory, mem_f, t.name, .Some(key), cpu_load, mem_f, disk_rates)
+        if disk_rates is .Some(dr) {
+            let tot = dr.0 + dr.1
+            if tot > 0.0 {
+                insert_ranked(mut disk_leaders, .Disk, tot, t.name, .Some(key), cpu_load, mem_f, disk_rates)
+            }
+        }
+
+        if valid_traffic && matched_prior {
+            if old_opt is .Some(old) {
+                if now.traffic.get_view(key.pid) is .Some(cur_net) {
+                    if old.traffic.get_view(key.pid) is .Some(old_net) {
+                        if cur_net.delta(.Some(old_net)) is .Some(dn) {
+                            let down = dn.0 / traffic_dt
+                            let up = dn.1 / traffic_dt
+                            net_measured = true
+                            net_d_sum += down
+                            net_u_sum += up
+                            let tot = down + up
+                            if tot > 0.0 {
+                                insert_ranked(
+                                    mut network_tasks,
+                                    .Network,
+                                    tot,
+                                    t.name,
+                                    .Some(key),
+                                    .None,
+                                    0.0,
+                                    .Some((down, up)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if disk_measured {
+        values[2] = .Some(disk_r_sum + disk_w_sum)
+        pairs[2] = .Some((disk_r_sum, disk_w_sum))
+    }
+    let task_traffic: Option<f64> = if net_measured {
+        .Some(net_d_sum + net_u_sum)
+    } else {
+        .None
+    }
+
+    // Links (network interfaces)
+    let net_leaders: Vec<Row> = Vec.with_capacity(20)
+    let link_in_sum = 0.0
+    let link_out_sum = 0.0
+    let link_measured = false
+    let lkeys = now.links.keys_view()
+    let lvals = now.links.values_view()
+    for i in 0..lkeys.len() {
+        let name = lkeys[i]
+        let link = lvals[i]
+        if old_opt is .Some(old) {
+            if old.links.get_view(name) is .Some(old_link) {
+                if link.delta(.Some(old_link)) is .Some(dl) {
+                    let r_in = dl.0 / dt
+                    let r_out = dl.1 / dt
+                    link_measured = true
+                    link_in_sum += r_in
+                    link_out_sum += r_out
+                    insert_ranked(
+                        mut net_leaders,
+                        .Network,
+                        r_in + r_out,
+                        name,
+                        .None,
+                        .None,
+                        0.0,
+                        .Some((r_in, r_out)),
+                    )
+                }
+            }
+        }
+    }
+    if link_measured {
+        values[3] = .Some(link_in_sum + link_out_sum)
+        pairs[3] = .Some((link_in_sum, link_out_sum))
+    }
+
+    // Block devices
+    let devices: Vec<Row> = Vec.with_capacity(20)
+    let dev_r_sum = 0.0
+    let dev_w_sum = 0.0
+    let dev_measured = false
+    let dkeys = now.devices.keys_view()
+    let dvals = now.devices.values_view()
+    for i in 0..dkeys.len() {
+        let reg = dkeys[i]
+        let dev = dvals[i]
+        if old_opt is .Some(old) {
+            if old.devices.get_view(reg) is .Some(old_dev) {
+                if dev.counts.delta(.Some(old_dev.counts)) is .Some(dd) {
+                    let dr = dd.0 / dt
+                    let dw = dd.1 / dt
+                    dev_measured = true
+                    dev_r_sum += dr
+                    dev_w_sum += dw
+                    insert_ranked(
+                        mut devices,
+                        .Disk,
+                        dr + dw,
+                        dev.label,
+                        .None,
+                        .None,
+                        0.0,
+                        .Some((dr, dw)),
+                    )
+                }
+            }
+        }
+    }
+    let device_pair: Option<(f64, f64)> = if dev_measured {
+        .Some((dev_r_sum, dev_w_sum))
+    } else {
+        .None
+    }
+
+    Frame {
+        date,
+        system,
+        thermal: now.thermal,
+        coverage,
+        values,
+        pairs,
+        cpu_leaders,
+        mem_leaders,
+        disk_leaders,
+        net_leaders,
+        devices,
+        network_tasks,
+        task_traffic,
+        kernel_share,
+        device_pair,
+    }
+}
+
+pub struct History {
+    pub frames: std.VecDeque<Frame>
+    pub frozen: Option<Vec<Frame>> = .None
+    pub index: u64 = 0
+}
+
+pub fn History.new() -> History {
+    History { frames: std.VecDeque.with_capacity(164), frozen: .None, index: 0 }
+}
+
+pub fn History.selected(h: History) -> Option<view Frame> {
+    match h.frozen {
+        .Some(f) => f.get_view(h.index),
+        .None => h.frames.back(),
+    }
+}
+
+pub fn History.append(mut h: History, move frame: Frame) {
+    let fdate = frame.date
+    if h.frames.back() is .Some(last) {
+        let gap = fdate - last.date
+        if gap < 0.0 || gap >= CADENCE_GAP_LIMIT {
+            h.frames.clear()
+        }
+    }
+    h.frames.push_back(move frame)
+    while h.frames.front() is .Some(front) {
+        if fdate - front.date > 300.0 {
+            let _ = h.frames.pop_front()
+        } else {
+            break
+        }
+    }
+    while h.frames.len() > 160 {
+        let _ = h.frames.pop_front()
+    }
+}
+
+pub fn History.inspect(mut h: History, i: i64) {
+    if h.frozen.is_none() {
+        let snap: Vec<Frame> = Vec.with_capacity(h.frames.len())
+        for j in 0..h.frames.len() {
+            if h.frames.get(j) is .Some(fr) {
+                snap.push(fr.clone_frame())
+            }
+        }
+        h.frozen = .Some(move snap)
+    }
+    let count = match h.frozen {
+        .Some(f) => f.len(),
+        .None => 0,
+    }
+    if count == 0 {
+        h.frozen = .None
+        h.index = 0
+        return
+    }
+    let clamped = if i < 0 { 0 } else { i.to_u64() }
+    h.index = if clamped >= count { count - 1 } else { clamped }
+}
+
+pub fn History.resume(mut h: History) {
+    h.frozen = .None
+}
+
+@derive(Copy)
+pub struct Cadence {
+    priv was_quiet: bool = false
+}
+
+pub fn Cadence.new() -> Cadence { Cadence { was_quiet: false } }
+
+pub fn Cadence.delay(mut c: Cadence, frame: Frame, panel_open: bool) -> i32 {
+    if panel_open {
+        c.was_quiet = false
+        return CADENCE_TICK
+    }
+    let .Some(cpu) = frame.values[0] else {
+        c.was_quiet = false
+        return CADENCE_TICK
+    }
+    let net = frame.values[3] ?? 0.0
+    let dev_tot = frame.device_total() ?? 0.0
+    let proc_disk = frame.values[2] ?? 0.0
+    let disk_max = if dev_tot > proc_disk { dev_tot } else { proc_disk }
+    let quiet = cpu < 30.0
+        && frame.thermal is .Nominal
+        && net < 1_000_000.0
+        && disk_max < 5_000_000.0
+    let next = if quiet && c.was_quiet { 9 } else { 6 }
+    c.was_quiet = quiet
+    next
+}
+
+pub struct Timeline {
+    pub positions: Vec<f64>
+    pub bar_edges: Vec<f64>
+}
+
+pub fn Timeline.build(dates: [f64], bars: bool) -> Timeline {
+    let n = dates.len()
+    if bars && n > 0 {
+        let intervals: Vec<f64> = Vec.with_capacity(if n > 0 { n - 1 } else { 0 })
+        let sum_iv = 0.0
+        for i in 1..n {
+            let d = dates[i] - dates[i - 1]
+            let iv = if d > 0.1 { d } else { 0.1 }
+            intervals.push(iv)
+            sum_iv += iv
+        }
+        let first = if intervals.len() > 0 { intervals[0] } else { CADENCE_TICK.to_f64() }
+        let duration = first + sum_iv
+        let min_span = (if first < 6.0 { first } else { 6.0 }) * 8.0
+        let span = if duration > min_span { duration } else { min_span }
+        let edges: Vec<f64> = Vec.filled(n + 1, 1.0)
+        let i = n
+        while i > 0 {
+            i -= 1
+            let seconds = if i == 0 { first } else { intervals[i - 1] }
+            let prev = edges[i + 1] - seconds / span
+            edges[i] = if prev > 0.0 { prev } else { 0.0 }
+        }
+        let positions: Vec<f64> = Vec.with_capacity(n)
+        for j in 0..n {
+            positions.push((edges[j] + edges[j + 1]) * 0.5)
+        }
+        return Timeline { positions, bar_edges: edges }
+    }
+    if n == 0 {
+        return Timeline { positions: [], bar_edges: [] }
+    }
+    let first = dates[0]
+    let last = dates[n - 1]
+    if last <= first {
+        return Timeline { positions: Vec.filled(n, 1.0), bar_edges: [] }
+    }
+    let duration = last - first
+    let positions: Vec<f64> = Vec.with_capacity(n)
+    for j in 0..n {
+        positions.push((dates[j] - first) / duration)
+    }
+    Timeline { positions, bar_edges: [] }
+}
+
+pub fn Timeline.spacing(t: Timeline, i: u64) -> f64 {
+    let left = if i > 0 { t.positions[i] - t.positions[i - 1] } else { 1.0 }
+    let right = if i + 1 < t.positions.len() { t.positions[i + 1] - t.positions[i] } else { 1.0 }
+    if left < right { left } else { right }
+}
+
+pub fn Timeline.selection(t: Timeline, x: f64, width: f64, peak: Option<u64>) -> u64 {
+    let n = t.positions.len()
+    if width <= 0.0 || n == 0 { return 0 }
+    if t.bar_edges.len() > 0 {
+        for j in 1..t.bar_edges.len() {
+            if t.bar_edges[j] * width > x { return j - 1 }
+        }
+        return n - 1
+    }
+    if peak is .Some(pk) {
+        if pk < n {
+            let s = t.spacing(pk) * width * 0.9
+            let snap = if s < 6.0 { s } else { 6.0 }
+            if std.f64.abs(x - t.positions[pk] * width) <= snap {
+                return pk
+            }
+        }
+    }
+    let best: u64 = 0
+    let best_d = std.f64.abs(t.positions[0] * width - x)
+    for i in 1..n {
+        let d = std.f64.abs(t.positions[i] * width - x)
+        if d < best_d {
+            best_d = d
+            best = i
+        }
+    }
+    best
+}
+
+pub fn Timeline.bar(t: Timeline, i: u64, width: f64, small: bool) -> (f64, f64) {
+    let start = t.bar_edges[i] * width
+    let slot = (t.bar_edges[i + 1] - t.bar_edges[i]) * width
+    let cap = if small { 0.5 } else { 1.5 }
+    let g = slot * 0.16
+    let gap = if cap < g { cap } else { g }
+    (start + gap * 0.5, slot - gap)
+}

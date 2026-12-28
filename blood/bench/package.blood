@@ -1,0 +1,7 @@
+Package {
+    name: "lilt_bench"
+    entry: "lilt_bench.main"
+    deps: [
+        Dep { name: "lilt_core", source: .Path { path: "../core" }, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,32 @@
+Package {
+    name: "lilt_app"
+    entry: "lilt_app.main"
+    deps: [
+        Dep { name: "lilt_core", source: .Path { path: "../core" }, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "lilt_statusbar_init",
+            "lilt_statusbar_poll_click",
+            "lilt_statusbar_update",
+            "lilt_statusbar_anchor",
+            "lilt_copy_to_clipboard",
+            "lilt_haptic_align",
+            "lilt_open_activity_monitor",
+            "lilt_login_item_enabled",
+            "lilt_toggle_login_item",
+            "lilt_prefs_get_bool",
+            "lilt_prefs_set_bool",
+            "lilt_prefs_get_int",
+            "lilt_prefs_set_int",
+            "lilt_format_clock",
+        ]
+        macos: Link {
+            c_sources: ["c/StatusBar.m"]
+            c_flags: ["-O2", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "ServiceManagement"]
+        }
+    }
+}

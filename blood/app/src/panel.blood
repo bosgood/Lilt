@@ -1,0 +1,832 @@
+namespace lilt_app
+
+priv fn font_pt(size: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: size, face, explicit_face: true }
+}
+
+priv fn font_mono(size: f32, align: ui.TextAlign) -> ui.Font {
+    ui.Font { size_pt: size, face: ui.FACE_TABULAR_MONO, explicit_face: true, align, tabular_digits: true }
+}
+
+priv fn battery_symbol(pct: i32, charging: i32) -> str {
+    if charging != 0 { return "battery.100.bolt" }
+    let step = ((pct + 12) / 25) * 25
+    if step <= 0 { "battery.0" }
+    else if step == 25 { "battery.25" }
+    else if step == 50 { "battery.50" }
+    else if step == 75 { "battery.75" }
+    else { "battery.100" }
+}
+
+priv fn detail_text(s: AppState, f: lilt_core.Frame) -> str {
+    let sys = f.system
+    match s.metric {
+        lilt_core.Metric.Cpu => "${s.processor_count} cores  ·  Thermal state  ${f.thermal.label()}",
+        lilt_core.Metric.Memory => {
+            if sys.total == 0 { return "Memory unavailable" }
+            let used = lilt_core.format_bytes(sys.used.to_f64(), true)
+            let tot = lilt_core.format_bytes(sys.total.to_f64(), true)
+            if sys.swap == std.u64.MAX {
+                "$used of $tot"
+            } else {
+                let sw = lilt_core.format_bytes(sys.swap.to_f64(), true)
+                "$used of $tot  ·  Swap $sw"
+            }
+        },
+        lilt_core.Metric.Disk | lilt_core.Metric.Network => {
+            let .Some(p) = f.pair(s.metric, s.show_devices) else { return "" }
+            let a = s.metric.format(.Some(p.0))
+            let b = s.metric.format(.Some(p.1))
+            if s.metric is .Disk {
+                "Read $a   Write $b"
+            } else {
+                "↓ $a   ↑ $b"
+            }
+        },
+    }
+}
+
+priv fn coverage_text(s: AppState, hw: bool) -> str {
+    if s.metric is .Network {
+        if hw { return "Wi-Fi and Ethernet" }
+        if s.history.selected() is .Some(f) {
+            if f.task_traffic is .Some(rate) {
+                return "${s.metric.format(.Some(rate))} attributed"
+            }
+        }
+        return "Process rates unavailable"
+    }
+    if hw { return "Block devices" }
+    match s.history.selected() {
+        .Some(f) => f.coverage.clone(),
+        .None => "",
+    }
+}
+
+priv fn draw_divider(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(white_ink().with_alpha(0.10)) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: ui.Sizing.fixed(1.0) })
+}
+
+pub fn draw_panel(s: AppState, mut v: ui.View<Msg>) {
+    let paused = s.is_paused()
+    let shade = if paused { amber_ink() } else { mint_ink() }
+    let hw = s.is_hardware()
+
+    // Keyboard shortcuts (exact match to Panel.swift)
+    v.key(.Left, ui.Mods {}, .StepHistory(-1))
+    v.key(.Right, ui.Mods {}, .StepHistory(1))
+    v.key(.Space, ui.Mods {}, .TogglePause)
+    v.key(.Escape, ui.Mods {}, .EscapeKey)
+    v.key(.Char { ch: 113u32 }, ui.Mods { cmd: true }, .Quit)
+
+    let range = s.shown_indices()
+    let start_i = range.0
+    let end_i = range.1
+    let shown_count = if end_i > start_i { end_i - start_i } else { 0 }
+
+    let dates: Vec<f64> = Vec.with_capacity(shown_count)
+    for idx in start_i..end_i {
+        if s.frame_at(idx) is .Some(fr) {
+            dates.push(fr.date)
+        }
+    }
+    let timeline = lilt_core.Timeline.build(dates, s.bars)
+
+    let root_st = v.style(ui.Style {
+        bg: .Some(panel_bg()),
+        vibrancy: true,
+        color: .Some(white_ink()),
+        font: font_pt(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 16.0 },
+    })
+
+    v.stack("root", ui.Box { style: root_st, w: ui.Sizing.fixed(422.0), h: .Fill }) { mut v =>
+        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+            // ---- 1. Header ----
+            draw_header(s, shade, mut v)
+
+            // ---- 2. Four Metric Tiles ----
+            v.row("tiles", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for m in lilt_core.ALL_METRICS {
+                    draw_tile(s, m, shade, start_i, end_i, timeline, mut v)
+                }
+            }
+
+            // ---- 3. Main Chart ----
+            draw_chart(s, shade, start_i, end_i, timeline, mut v)
+
+            draw_divider(mut v, "div1")
+
+            // ---- 4. Top Processes / Devices / Interfaces Ranking ----
+            draw_ranking(s, shade, hw, mut v)
+
+            draw_divider(mut v, "div2")
+
+            // ---- 5. Footer ----
+            draw_footer(s, hw, mut v)
+        }
+
+        // ---- Settings Popover Overlay ----
+        if s.settings_open {
+            draw_settings_overlay(s, shade, mut v)
+        }
+
+        // ---- Row Context Menu Overlay (Copy PID / Copy name) ----
+        if s.context_target is .Some(ctx) {
+            draw_context_overlay(ctx, mut v)
+        }
+
+        // ---- Alert Banner ----
+        if s.message is .Some(msg_text) {
+            let alert_st = v.style(ui.Style {
+                bg: .Some(ui.Color.srgb(26, 30, 38, 0.97)),
+                border: .Some(amber_ink().with_alpha(0.6)),
+                border_w: 1.0,
+                radius: 10.0,
+                overlay: true,
+                pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0 },
+            })
+            v.col("alert", ui.Box { style: alert_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                let txt_st = v.style(ui.Style { color: .Some(white_ink()), font: font_pt(12.0, ui.FACE_REGULAR) })
+                v.text("alert_msg", msg_text, txt_st)
+                let ok_st = v.style(ui.Style {
+                    bg: .Some(white_ink().with_alpha(0.14)),
+                    hover_bg: .Some(white_ink().with_alpha(0.22)),
+                    radius: 6.0,
+                    color: .Some(white_ink()),
+                    pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 4.0 },
+                })
+                v.button_styled("alert_ok", "OK", ok_st, .DismissMessage)
+            }
+        }
+    }
+}
+
+priv fn draw_header(s: AppState, _shade: ui.Color, mut v: ui.View<Msg>) {
+    v.row("hdr", ui.Box { w: .Fill, h: ui.Sizing.fixed(28.0), gap: 7.0, align: .Center }) { mut v =>
+        v.canvas_static("logo", ui.Size { w: 26.0, h: 26.0 }) { mut c =>
+            paint_logo(mut c)
+        }
+        let title_st = v.style(ui.Style {
+            color: .Some(white_ink()),
+            font: font_pt(20.0, ui.FACE_BOLD),
+        })
+        v.text("title", "Lilt", title_st)
+        v.space()
+
+        if s.history.selected() is .Some(fr) {
+            if fr.system.battery >= 0 {
+                let bat_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(12.0, ui.FACE_MEDIUM) })
+                v.row("bat", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.system_symbol(
+                        "bat_ico",
+                        battery_symbol(fr.system.battery, fr.system.charging),
+                        16.0,
+                        13.0,
+                        0u8,
+                        ui.IconTint.Color { color: muted_ink() },
+                    )
+                    v.text("bat_pct", "${fr.system.battery}%", bat_st)
+                }
+            }
+        }
+
+        let icon_btn_st = v.style(ui.Style {
+            hover_bg: .Some(white_ink().with_alpha(0.10)),
+            pressed_bg: .Some(white_ink().with_alpha(0.16)),
+            radius: 7.0,
+        })
+        v.row("pin_btn", ui.Box {
+            style: icon_btn_st,
+            w: ui.Sizing.fixed(26.0),
+            h: ui.Sizing.fixed(26.0),
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.on_click(.TogglePin)
+            v.system_symbol(
+                "pin_ico",
+                if s.pinned { "pin.fill" } else { "pin" },
+                16.0,
+                13.0,
+                0u8,
+                ui.IconTint.Color { color: if s.pinned { mint_ink() } else { muted_ink() } },
+            )
+        }
+        v.row("menu_btn", ui.Box {
+            style: icon_btn_st,
+            w: ui.Sizing.fixed(26.0),
+            h: ui.Sizing.fixed(26.0),
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.on_click(.ToggleSettings)
+            v.system_symbol(
+                "menu_ico",
+                "ellipsis.circle",
+                18.0,
+                15.0,
+                0u8,
+                ui.IconTint.Color { color: if s.settings_open { white_ink() } else { muted_ink() } },
+            )
+        }
+    }
+}
+
+priv fn draw_tile(
+    s: AppState,
+    metric: lilt_core.Metric,
+    shade: ui.Color,
+    start_i: u64,
+    end_i: u64,
+    timeline: lilt_core.Timeline,
+    mut v: ui.View<Msg>,
+) {
+    let active = metric == s.metric
+    let tile_st = v.style(ui.Style {
+        bg: .Some(if active { shade.with_alpha(0.09) } else { white_ink().with_alpha(0.03) }),
+        hover_bg: .Some(if active { shade.with_alpha(0.14) } else { white_ink().with_alpha(0.07) }),
+        pressed_bg: .Some(white_ink().with_alpha(0.15)),
+        border: .Some(if active { shade.with_alpha(0.80) } else { white_ink().with_alpha(0.08) }),
+        border_w: 1.0,
+        radius: 11.0,
+        pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0 },
+    })
+
+    let count = if end_i > start_i { end_i - start_i } else { 0 }
+    let vals: Vec<Option<f64>> = Vec.with_capacity(count)
+    let max_v = 0.0
+    for idx in start_i..end_i {
+        let mv: Option<f64> = match s.frame_at(idx) {
+            .Some(fr) => fr.value(metric, s.show_devices),
+            .None => .None,
+        }
+        if mv is .Some(x) {
+            if x > max_v { max_v = x }
+        }
+        vals.push(mv)
+    }
+    let layers_opt: Option<Vec<Vec<f64>>> = if s.bars {
+        let ls: Vec<Vec<f64>> = Vec.with_capacity(count)
+        for idx in start_i..end_i {
+            if s.frame_at(idx) is .Some(fr) {
+                ls.push(fr.layers(metric, s.show_devices))
+            } else {
+                ls.push([])
+            }
+        }
+        .Some(move ls)
+    } else {
+        .None
+    }
+
+    let limit = if metric.is_percent() { 100.0 } else { (if max_v > 1.0 { max_v } else { 1.0 }) * 1.12 }
+    let cur_val: Option<f64> = match s.history.selected() {
+        .Some(fr) => fr.value(metric, s.show_devices),
+        .None => .None,
+    }
+    let spark_color = if s.bars { shade } else { metric_ink(metric) }
+    let k = "tile_${metric.name()}"
+
+    v.col(k, ui.Box { style: tile_st, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        v.on_click(.SelectMetric(metric))
+        v.row("tl_hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.system_symbol(
+                "tl_ico",
+                metric_icon(metric),
+                12.0,
+                10.5,
+                0u8,
+                ui.IconTint.Color { color: if active { shade } else { muted_ink() } },
+            )
+            let lbl_st = v.style(ui.Style {
+                color: .Some(if active { white_ink() } else { muted_ink() }),
+                font: font_pt(11.0, ui.FACE_SEMIBOLD),
+            })
+            v.text("tl_name", metric.name(), lbl_st)
+        }
+        let val_st = v.style(ui.Style {
+            color: .Some(white_ink()),
+            font: font_mono(17.0, .Left),
+        })
+        v.text("tl_val", metric.format(cur_val), val_st)
+        v.canvas_static("tl_spark", ui.Size { w: 74.0, h: 15.0 }) { mut c =>
+            paint_trace(mut c, 74.0, 15.0, timeline, vals, spark_color, limit, .None, true, layers_opt)
+        }
+    }
+}
+
+priv fn draw_chart(
+    s: AppState,
+    shade: ui.Color,
+    start_i: u64,
+    end_i: u64,
+    timeline: lilt_core.Timeline,
+    mut v: ui.View<Msg>,
+) {
+    let m = s.metric
+    let paused = s.is_paused()
+    let count = if end_i > start_i { end_i - start_i } else { 0 }
+
+    let vals: Vec<Option<f64>> = Vec.with_capacity(count)
+    let peak_val: Option<f64> = .None
+    let peak_idx: Option<u64> = .None
+    let selected_offset: Option<u64> = .None
+    let sel_date: Option<f64> = match s.history.selected() {
+        .Some(fr) => .Some(fr.date),
+        .None => .None,
+    }
+
+    for off in 0..count {
+        let idx = start_i + off
+        if s.frame_at(idx) is .Some(fr) {
+            let val = fr.value(m, s.show_devices)
+            if val is .Some(x) {
+                match peak_val {
+                    .Some(pv) => if x > pv { peak_val = .Some(x); peak_idx = .Some(off) },
+                    .None => { peak_val = .Some(x); peak_idx = .Some(off) },
+                }
+            }
+            if paused && Option.Some(fr.date) == sel_date {
+                selected_offset = .Some(off)
+            }
+            vals.push(val)
+        } else {
+            vals.push(.None)
+        }
+    }
+
+    let layers_opt: Option<Vec<Vec<f64>>> = if s.bars {
+        let ls: Vec<Vec<f64>> = Vec.with_capacity(count)
+        for idx in start_i..end_i {
+            if s.frame_at(idx) is .Some(fr) {
+                ls.push(fr.layers(m, s.show_devices))
+            } else {
+                ls.push([])
+            }
+        }
+        .Some(move ls)
+    } else {
+        .None
+    }
+
+    let limit = if m.is_percent() {
+        100.0
+    } else {
+        let p = (peak_val ?? 0.0) * 1.1
+        if p > 2.0 { p } else { 2.0 }
+    }
+
+    v.col("chart", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        // Row 1: Title + Bars toggle + Live/Back pill + 1m/5m span
+        v.row("ch_hdr", ui.Box { w: .Fill, h: ui.Sizing.fixed(25.0), gap: 6.0, align: .Center }) { mut v =>
+            let t_str = if m is .Disk && s.show_devices { "Device disk I/O" } else { m.title() }
+            let t_st = v.style(ui.Style { color: .Some(white_ink()), font: font_pt(15.0, ui.FACE_SEMIBOLD) })
+            v.text("ch_title", t_str, t_st)
+            v.space()
+
+            let tog_st = v.style(ui.Style {
+                hover_bg: .Some(white_ink().with_alpha(0.10)),
+                radius: 6.0,
+            })
+            v.row("bars_tog", ui.Box {
+                style: tog_st,
+                w: ui.Sizing.fixed(26.0),
+                h: ui.Sizing.fixed(24.0),
+                align: .Center,
+                justify: .Center,
+            }) { mut v =>
+                v.on_click(.ToggleBars)
+                v.system_symbol(
+                    "bars_ico",
+                    if s.bars { "chart.xyaxis.line" } else { "chart.bar.fill" },
+                    15.0,
+                    12.5,
+                    0u8,
+                    ui.IconTint.Color { color: muted_ink() },
+                )
+            }
+
+            let pill_st = v.style(ui.Style {
+                bg: .Some(shade.with_alpha(0.10)),
+                hover_bg: .Some(shade.with_alpha(0.18)),
+                corners: .Capsule,
+                pad: ui.Insets { left: 8.0, top: 3.0, right: 8.0, bottom: 3.0 },
+            })
+            v.row("live_pill", ui.Box { style: pill_st, w: .Hug, h: ui.Sizing.fixed(23.0), gap: 5.0, align: .Center }) { mut v =>
+                v.on_click(.TogglePause)
+                if paused {
+                    v.system_symbol("ret_ico", "arrow.uturn.backward", 12.0, 10.5, 0u8, ui.IconTint.Color { color: shade })
+                } else {
+                    let dot_st = v.style(ui.Style { bg: .Some(shade), corners: .Circle })
+                    v.rect("live_dot", ui.Box { style: dot_st, w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0) })
+                }
+                let ptxt_st = v.style(ui.Style { color: .Some(shade), font: font_pt(11.5, ui.FACE_MEDIUM) })
+                v.text("live_lbl", if paused { "Back to live" } else { "Live" }, ptxt_st)
+            }
+
+            let seg_wrap = v.style(ui.Style {
+                bg: .Some(white_ink().with_alpha(0.06)),
+                radius: 7.0,
+                pad: ui.Insets { left: 2.0, top: 2.0, right: 2.0, bottom: 2.0 },
+            })
+            v.row("span_seg", ui.Box { style: seg_wrap, w: .Hug, h: ui.Sizing.fixed(25.0), gap: 0.0 }) { mut v =>
+                for sp in [60i32, 300] {
+                    let active = s.span == sp
+                    let sb_st = v.style(ui.Style {
+                        bg: if active { .Some(white_ink().with_alpha(0.17)) } else { .None },
+                        hover_bg: .Some(white_ink().with_alpha(0.12)),
+                        radius: 5.0,
+                        color: .Some(white_ink()),
+                        font: font_pt(11.5, ui.FACE_MEDIUM),
+                    })
+                    let lbl = if sp == 60 { "1m" } else { "5m" }
+                    v.button_box("sp_$lbl", lbl, ui.Sizing.fixed(36.0), ui.Sizing.fixed(21.0), sb_st, .SetSpan(sp))
+                }
+            }
+        }
+
+        // Row 2: Detail / Legend + Peak jump button
+        v.row("ch_sub", ui.Box { w: .Fill, h: ui.Sizing.fixed(16.0), gap: 6.0, align: .Center }) { mut v =>
+            let sub_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(11.0, ui.FACE_MEDIUM) })
+            if s.bars {
+                let labels = metric_labels(m)
+                let parts = match s.history.selected() {
+                    .Some(fr) => fr.layers(m, s.show_devices),
+                    .None => [],
+                }
+                v.row("legend", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    for i in 0..labels.len() {
+                        v.row("lg_$i", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                            let dc = v.style(ui.Style { bg: .Some(layer_color(shade, i)), corners: .Circle })
+                            v.rect("ld_$i", ui.Box { style: dc, w: ui.Sizing.fixed(6.0), h: ui.Sizing.fixed(6.0) })
+                            let pv: Option<f64> = if i < parts.len() { .Some(parts[i]) } else { .None }
+                            v.text("lt_$i", "${labels[i]} ${m.format(pv)}", sub_st)
+                        }
+                    }
+                }
+            } else {
+                let det = match s.history.selected() {
+                    .Some(fr) => detail_text(s, fr),
+                    .None => "",
+                }
+                v.text("detail_txt", det, sub_st)
+            }
+            v.space()
+            if peak_val is .Some(pv) {
+                if peak_idx is .Some(pi) {
+                    let pk_st = v.style(ui.Style {
+                        hover_bg: .Some(shade.with_alpha(0.12)),
+                        radius: 5.0,
+                        pad: ui.Insets { left: 4.0, top: 1.0, right: 4.0, bottom: 1.0 },
+                    })
+                    v.row("peak_btn", ui.Box { style: pk_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        v.on_click(.Scrub(pi))
+                        v.system_symbol("pk_ico", "mountain.2", 12.0, 10.5, 0u8, ui.IconTint.Color { color: shade })
+                        let ptxt_st = v.style(ui.Style { color: .Some(shade), font: font_pt(11.0, ui.FACE_MEDIUM) })
+                        let prefix = if selected_offset == Option.Some(pi) { "At peak " } else { "Peak " }
+                        v.text("pk_lbl", "$prefix${m.format(.Some(pv))}", ptxt_st)
+                    }
+                }
+            }
+        }
+
+        // Row 3: Interactive 112pt Metal Canvas + Right Y-Axis
+        let axis_w: f32 = if m.is_percent() { 36.0 } else { 68.0 }
+        let chart_w: f32 = 390.0 - axis_w
+        v.row("ch_area", ui.Box { w: .Fill, h: ui.Sizing.fixed(112.0), gap: 0.0 }) { mut v =>
+            v.stack("ch_canvas_wrap", ui.Box { w: ui.Sizing.fixed(chart_w), h: ui.Sizing.fixed(112.0) }) { mut v =>
+                v.on_drag { ev =>
+                    let local_x = (ev.x - ev.rect.x).to_f64()
+                    let rect_w = ev.rect.w.to_f64()
+                    if ev.kind is .End && local_x > rect_w + 8.0 {
+                        .Some(Msg.Resume)
+                    } else if count > 0 {
+                        let pick = timeline.selection(local_x - 7.0, rect_w - 14.0, peak_idx)
+                        .Some(Msg.Scrub(pick))
+                    } else {
+                        .None
+                    }
+                }
+                v.canvas_static("main_trace", ui.Size { w: chart_w, h: 112.0 }) { mut c =>
+                    paint_trace(mut c, chart_w, 112.0, timeline, vals, shade, limit, selected_offset, false, layers_opt)
+                }
+                if peak_val.is_none() {
+                    let empty_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(12.0, ui.FACE_MEDIUM) })
+                    v.row("ch_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("ch_empty_t", if count < 2 { "Sampling…" } else { "Reading unavailable" }, empty_st)
+                    }
+                }
+            }
+            let ax_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_mono(10.0, .Right) })
+            v.col("ch_axis", ui.Box {
+                w: ui.Sizing.fixed(axis_w),
+                h: ui.Sizing.fixed(112.0),
+                justify: .SpaceBetween,
+                align: .End,
+            }) { mut v =>
+                v.text("ax_top", m.format(.Some(limit)), ax_st)
+                v.text("ax_mid", m.format(.Some(limit * 0.5)), ax_st)
+                v.text("ax_bot", m.format(.Some(0.0)), ax_st)
+            }
+        }
+
+        // Row 4: Timestamps footer
+        v.row("ch_times", ui.Box { w: .Fill, h: ui.Sizing.fixed(15.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+            let tm_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_mono(11.0, .Left) })
+            let start_t = if count > 0 {
+                match s.frame_at(start_i) {
+                    .Some(fr) => format_hms_utc_offset(fr.date, s.tz_offset_s),
+                    .None => "",
+                }
+            } else { "" }
+            let end_t = if paused && count > 0 {
+                match s.frame_at(end_i - 1) {
+                    .Some(fr) => format_hms_utc_offset(fr.date, s.tz_offset_s),
+                    .None => "",
+                }
+            } else { "Now" }
+            v.text("t_start", start_t, tm_st)
+            if paused {
+                let sel_t = match s.history.selected() {
+                    .Some(fr) => format_hms_utc_offset(fr.date, s.tz_offset_s),
+                    .None => "",
+                }
+                let sel_st = v.style(ui.Style { color: .Some(shade), font: font_mono(11.0, .Center) })
+                v.text("t_mid", sel_t, sel_st)
+            } else {
+                v.text("t_mid", "Drag to inspect", tm_st)
+            }
+            v.text("t_end", end_t, tm_st)
+        }
+    }
+}
+
+priv fn draw_ranking(s: AppState, shade: ui.Color, hw: bool, mut v: ui.View<Msg>) {
+    let m = s.metric
+    let hdr_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(11.0, ui.FACE_SEMIBOLD) })
+    let hdr_active = v.style(ui.Style { color: .Some(shade), font: font_pt(11.0, ui.FACE_SEMIBOLD) })
+    let title_st = v.style(ui.Style { color: .Some(white_ink()), font: font_pt(15.0, ui.FACE_SEMIBOLD) })
+
+    v.col("ranking", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+        // Ranking header row
+        v.row("rk_hdr", ui.Box { w: .Fill, h: ui.Sizing.fixed(24.0), align: .Center }) { mut v =>
+            if m.is_percent() {
+                v.text("rk_title", "Top processes", title_st)
+            } else {
+                let sc_wrap = v.style(ui.Style {
+                    bg: .Some(white_ink().with_alpha(0.05)),
+                    radius: 7.0,
+                    pad: ui.Insets { left: 2.0, top: 2.0, right: 2.0, bottom: 2.0 },
+                })
+                v.row("scope", ui.Box { style: sc_wrap, w: .Hug, h: ui.Sizing.fixed(26.0), gap: 0.0 }) { mut v =>
+                    for physical in [false, true] {
+                        let active = hw == physical
+                        let sb_st = v.style(ui.Style {
+                            bg: if active { .Some(shade.with_alpha(0.14)) } else { .None },
+                            hover_bg: .Some(white_ink().with_alpha(0.08)),
+                            radius: 5.0,
+                            color: .Some(if active { shade } else { muted_ink() }),
+                            font: font_pt(11.0, ui.FACE_SEMIBOLD),
+                        })
+                        let lbl = if physical {
+                            if m is .Network { "Interfaces" } else { "Devices" }
+                        } else {
+                            "Processes"
+                        }
+                        v.button_box("sc_$lbl", lbl, ui.Sizing.fixed(76.0), ui.Sizing.fixed(22.0), sb_st, .SetHardwareScope(physical))
+                    }
+                }
+            }
+            v.space()
+            if m.is_percent() {
+                v.text_box("col_cpu", "CPU cores", ui.Sizing.fixed(77.0), .Hug, if m is .Cpu { hdr_active } else { hdr_st })
+                v.text_box("col_mem", "Memory", ui.Sizing.fixed(80.0), .Hug, if m is .Memory { hdr_active } else { hdr_st })
+            } else {
+                v.text_box("col_a", if m is .Disk { "Read" } else { "Down" }, ui.Sizing.fixed(94.0), .Hug, hdr_st)
+                v.text_box("col_b", if m is .Disk { "Write" } else { "Up" }, ui.Sizing.fixed(94.0), .Hug, hdr_st)
+            }
+        }
+
+        // Scrollable 170pt ranked rows
+        let rows: Vec<lilt_core.Row> = match s.history.selected() {
+            .Some(fr) => {
+                let src: view Vec<lilt_core.Row> = if m is .Disk && hw {
+                    fr.devices
+                } else if m is .Network && !hw {
+                    fr.network_tasks
+                } else {
+                    fr.leaders(m)
+                }
+                let out: Vec<lilt_core.Row> = Vec.with_capacity(src.len())
+                for r in src { out.push(r.clone_row()) }
+                out
+            },
+            .None => [],
+        }
+
+        let capacity = match s.history.selected() {
+            .Some(fr) => match m {
+                lilt_core.Metric.Cpu => s.processor_count.to_f64() * 100.0,
+                lilt_core.Metric.Memory => fr.system.total.to_f64(),
+                lilt_core.Metric.Network => if !hw { fr.task_traffic ?? 0.0 } else { fr.value(m, s.show_devices) ?? 0.0 },
+                lilt_core.Metric.Disk => fr.value(m, s.show_devices) ?? 0.0,
+            },
+            .None => 1.0,
+        }
+        let denom = if capacity > 1.0 { capacity } else { 1.0 }
+
+        v.scroll("rk_scroll", ui.Box { w: .Fill, h: ui.Sizing.fixed(170.0) }) { mut v =>
+            if rows.is_empty() {
+                let empty_msg = if m is .Network && !hw {
+                    let has_t = match s.history.selected() {
+                        .Some(fr) => fr.task_traffic.is_some(),
+                        .None => false,
+                    }
+                    if !has_t { "No process rates for this sample. Try Interfaces." } else { "No measured process traffic" }
+                } else if m is .Disk {
+                    "No measured disk activity"
+                } else {
+                    "No readings for this interval"
+                }
+                let em_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(12.0, ui.FACE_MEDIUM) })
+                v.row("rk_empty", ui.Box { w: .Fill, h: ui.Sizing.fixed(160.0), align: .Center, justify: .Center }) { mut v =>
+                    v.text("rk_empty_t", empty_msg, em_st)
+                }
+            } else {
+                v.col("rk_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    let name_st = v.style(ui.Style { color: .Some(white_ink()), font: font_pt(12.5, ui.FACE_MEDIUM) })
+                    let pid_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_mono(11.0, .Left) })
+                    let val_active = v.style(ui.Style { color: .Some(shade), font: font_mono(12.5, .Right) })
+                    let val_muted = v.style(ui.Style { color: .Some(muted_ink()), font: font_mono(12.5, .Right) })
+                    let val_white = v.style(ui.Style { color: .Some(white_ink()), font: font_mono(12.5, .Right) })
+                    let bar_st = v.style(ui.Style { bg: .Some(shade.with_alpha(0.14)), radius: 6.0 })
+                    let row_hover_st = v.style(ui.Style {
+                        hover_bg: .Some(white_ink().with_alpha(0.05)),
+                        radius: 6.0,
+                    })
+
+                    for i in 0..rows.len() {
+                        let r = rows[i]
+                        let score = r.score(m) ?? 0.0
+                        let ratio = score / denom
+                        let clamped = if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio }
+                        let bar_w = (386.0 * clamped).to_f32()
+                        let rkey = "row_${r.key()}"
+                        let pid_opt: Option<i32> = match r.id {
+                            .Some(id) => .Some(id.pid),
+                            .None => .None,
+                        }
+
+                        v.stack(rkey, ui.Box { style: row_hover_st, w: .Fill, h: ui.Sizing.fixed(32.0) }) { mut v =>
+                            let is_hovered = v.hover_within(v.scope_id())
+                            v.on_right_click(.OpenRowContext { name: r.name.clone(), pid: pid_opt })
+                            if bar_w > 1.0 {
+                                v.rect("bar", ui.Box { style: bar_st, w: ui.Sizing.fixed(bar_w), h: ui.Sizing.fixed(28.0) })
+                            }
+                            v.row("cells", ui.Box {
+                                w: .Fill,
+                                h: ui.Sizing.fixed(32.0),
+                                gap: 6.0,
+                                align: .Center,
+                                pad: ui.Insets { left: 6.0, top: 0.0, right: 4.0, bottom: 0.0 },
+                            }) { mut v =>
+                                v.system_symbol(
+                                    "ico",
+                                    if hw { metric_icon(m) } else { "gearshape.fill" },
+                                    16.0,
+                                    13.0,
+                                    0u8,
+                                    ui.IconTint.Color { color: muted_ink() },
+                                )
+                                v.text("nm", r.name, name_st)
+                                if is_hovered {
+                                    if pid_opt is .Some(pid) {
+                                        v.text("pid", "$pid", pid_st)
+                                    }
+                                }
+                                v.space()
+                                if m.is_percent() {
+                                    v.text_box(
+                                        "c1",
+                                        lilt_core.format_cores(r.cpu),
+                                        ui.Sizing.fixed(72.0),
+                                        .Hug,
+                                        if m is .Cpu { val_active } else { val_muted },
+                                    )
+                                    v.text_box(
+                                        "c2",
+                                        lilt_core.format_bytes(r.memory, true),
+                                        ui.Sizing.fixed(78.0),
+                                        .Hug,
+                                        if m is .Memory { val_active } else { val_muted },
+                                    )
+                                } else {
+                                    let r0: Option<f64> = match r.rates { .Some(p) => .Some(p.0), .None => .None }
+                                    let r1: Option<f64> = match r.rates { .Some(p) => .Some(p.1), .None => .None }
+                                    v.text_box("c1", m.format(r0), ui.Sizing.fixed(90.0), .Hug, val_white)
+                                    v.text_box("c2", m.format(r1), ui.Sizing.fixed(90.0), .Hug, val_white)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_footer(s: AppState, hw: bool, mut v: ui.View<Msg>) {
+    let ft_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(11.0, ui.FACE_MEDIUM) })
+    v.row("footer", ui.Box { w: .Fill, h: ui.Sizing.fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
+        if s.history.selected() is .Some(fr) {
+            if fr.system.disk_size > 0 {
+                v.system_symbol("fd_ico", "internaldrive", 13.0, 11.0, 0u8, ui.IconTint.Color { color: muted_ink() })
+                v.text("fd_txt", "${lilt_core.format_bytes(fr.system.free_disk.to_f64(), false)} free", ft_st)
+                v.text("fd_dot", "·", ft_st)
+            }
+        }
+        v.text("cov", coverage_text(s, hw), ft_st)
+        v.space()
+        let am_st = v.style(ui.Style {
+            hover_bg: .Some(white_ink().with_alpha(0.09)),
+            radius: 6.0,
+            pad: ui.Insets { left: 6.0, top: 3.0, right: 6.0, bottom: 3.0 },
+        })
+        v.row("am_btn", ui.Box { style: am_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.on_click(.OpenActivityMonitor)
+            v.text("am_lbl", "Activity Monitor", ft_st)
+            v.system_symbol("am_ico", "arrow.up.right", 11.0, 9.5, 0u8, ui.IconTint.Color { color: muted_ink() })
+        }
+    }
+}
+
+priv fn draw_settings_overlay(s: AppState, shade: ui.Color, mut v: ui.View<Msg>) {
+    let menu_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(22, 26, 34, 0.98)),
+        border: .Some(white_ink().with_alpha(0.14)),
+        border_w: 1.0,
+        radius: 10.0,
+        overlay: true,
+        pad: ui.Insets { left: 10.0, top: 10.0, right: 10.0, bottom: 10.0 },
+    })
+    let item_st = v.style(ui.Style {
+        hover_bg: .Some(white_ink().with_alpha(0.10)),
+        radius: 6.0,
+        color: .Some(white_ink()),
+        font: font_pt(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 },
+    })
+    let sec_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(10.5, ui.FACE_SEMIBOLD) })
+
+    v.col("settings_ov", ui.Box { style: menu_st, w: ui.Sizing.fixed(210.0), h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("s_chart", "Chart style", sec_st)
+        v.button_styled("s_line", if !s.bars { "✓ Line" } else { "   Line" }, item_st, .SetBars(false))
+        v.button_styled("s_bars", if s.bars { "✓ Stacked bars" } else { "   Stacked bars" }, item_st, .SetBars(true))
+        draw_divider(mut v, "s_d1")
+        v.text("s_mb", "Menu bar", sec_st)
+        for m in lilt_core.ALL_METRICS {
+            let mark = if s.menu_metric == m { "✓ " } else { "   " }
+            v.button_styled("s_m_${m.name()}", "$mark${m.name()}", item_st, .SetMenuMetric(m))
+        }
+        draw_divider(mut v, "s_d2")
+        let login_lbl = if s.login_enabled { "✓ Launch at login" } else { "   Launch at login" }
+        v.button_styled("s_login", login_lbl, item_st, .ToggleLoginItem)
+        draw_divider(mut v, "s_d3")
+        let quit_st = v.style(ui.Style {
+            hover_bg: .Some(shade.with_alpha(0.16)),
+            radius: 6.0,
+            color: .Some(white_ink()),
+            font: font_pt(12.0, ui.FACE_SEMIBOLD),
+            pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 },
+        })
+        v.button_styled("s_quit", "Quit Lilt   ⌘Q", quit_st, .Quit)
+        v.button_styled("s_close", "Close menu", item_st, .CloseOverlays)
+    }
+}
+
+priv fn draw_context_overlay(ctx: ContextTarget, mut v: ui.View<Msg>) {
+    let menu_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(22, 26, 34, 0.98)),
+        border: .Some(white_ink().with_alpha(0.14)),
+        border_w: 1.0,
+        radius: 10.0,
+        overlay: true,
+        pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 },
+    })
+    let item_st = v.style(ui.Style {
+        hover_bg: .Some(white_ink().with_alpha(0.10)),
+        radius: 6.0,
+        color: .Some(white_ink()),
+        font: font_pt(12.0, ui.FACE_MEDIUM),
+        pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 },
+    })
+    v.col("ctx_ov", ui.Box { style: menu_st, w: ui.Sizing.fixed(190.0), h: .Hug, gap: 4.0 }) { mut v =>
+        if ctx.pid is .Some(pid) {
+            v.button_styled("ctx_pid", "Copy PID $pid", item_st, .CopyPid(pid))
+        }
+        v.button_styled("ctx_nm", "Copy name", item_st, .CopyName(ctx.name.clone()))
+        v.button_styled("ctx_cancel", "Cancel", item_st, .CloseOverlays)
+    }
+}

@@ -1,0 +1,117 @@
+namespace lilt_core
+
+priv fn is_ws(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r'
+}
+
+priv fn parse_u64_trimmed(b: [u8], lo: u64, hi: u64) -> Option<u64> {
+    let s = lo
+    let e = hi
+    while s < e && is_ws(b[s]) { s += 1 }
+    while e > s && is_ws(b[e - 1]) { e -= 1 }
+    if s == e { return .None }
+    let acc: u64 = 0
+    for i in s..e {
+        let c = b[i]
+        if c < '0' || c > '9' { return .None }
+        let d = (c - '0').to_u64()
+        if acc > (std.u64.MAX - d) / 10 { return .None }
+        acc = acc * 10 + d
+    }
+    .Some(acc)
+}
+
+priv fn parse_pid_trimmed(b: [u8], lo: u64, hi: u64) -> Option<i32> {
+    let s = lo
+    let e = hi
+    while s < e && (b[s] == ' ' || b[s] == '"') { s += 1 }
+    while e > s && (b[e - 1] == ' ' || b[e - 1] == '"') { e -= 1 }
+    if s == e { return .None }
+    let acc: u64 = 0
+    for i in s..e {
+        let c = b[i]
+        if c < '0' || c > '9' { return .None }
+        acc = acc * 10 + (c - '0').to_u64()
+        if acc > 2147483647 { return .None }
+    }
+    if acc == 0 { return .None }
+    .Some(acc.to_i32())
+}
+
+// Parse nettop -P -n -x -L 1 CSV directly from raw bytes in a single pass.
+// Matches Swift Traffic.parse semantics: handles commas, dots and quotes in
+// process names, trailing commas, and skips malformed or PID <= 0 rows.
+pub fn parse_nettop(csv: str) -> Map<i32, Counts> {
+    let result: Map<i32, Counts> = Map.with_capacity(64)
+    let b: [u8] = csv
+    let n = b.len()
+    let pos: u64 = 0
+    while pos < n {
+        let line_start = pos
+        while pos < n && b[pos] != '\n' && b[pos] != '\r' {
+            pos += 1
+        }
+        let line_end = pos
+        while pos < n && (b[pos] == '\n' || b[pos] == '\r') {
+            pos += 1
+        }
+        if line_end <= line_start { continue }
+
+        // Trim trailing empty fields caused by trailing commas.
+        let end = line_end
+        while end > line_start && b[end - 1] == ',' {
+            end -= 1
+        }
+        if end <= line_start { continue }
+
+        // Last field: bytes_out (sent)
+        let c1 = end
+        while c1 > line_start && b[c1 - 1] != ',' { c1 -= 1 }
+        if c1 == line_start { continue }
+        let .Some(sent) = parse_u64_trimmed(b, c1, end) else { continue }
+
+        // Second-to-last field: bytes_in (received)
+        let e2 = c1 - 1
+        let c2 = e2
+        while c2 > line_start && b[c2 - 1] != ',' { c2 -= 1 }
+        if c2 == line_start { continue }
+        let .Some(received) = parse_u64_trimmed(b, c2, e2) else { continue }
+
+        // Preceding field: process_name.pid (find last comma before c2-1, or line_start)
+        let e3 = c2 - 1
+        let c3 = e3
+        while c3 > line_start && b[c3 - 1] != ',' { c3 -= 1 }
+        // Find last '.' within [c3..e3]
+        let dot = e3
+        let found_dot = false
+        while dot > c3 {
+            dot -= 1
+            if b[dot] == '.' {
+                found_dot = true
+                break
+            }
+        }
+        if !found_dot { continue }
+        let .Some(pid) = parse_pid_trimmed(b, dot + 1, e3) else { continue }
+        result.insert(pid, Counts { first: received, second: sent })
+    }
+    result
+}
+
+pub fn snapshot_traffic() -> Map<i32, Counts> needs { std.sys.Process } {
+    let base = std.sys.command("/usr/bin/nettop")
+    let cmd = std.sys.Command {
+        args: ["-P", "-n", "-x", "-L", "1", "-t", "external", "-J", "bytes_in,bytes_out"],
+        env: .Some(["LC_ALL=C"]),
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 1_500_000_000,
+        ..base
+    }
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return Map.new(),
+    }
+    parse_nettop(out.stdout)
+}

@@ -1,0 +1,42 @@
+namespace lilt_app
+
+pub extern service MacShell {
+    fn statusbar_init() -> i32 = "lilt_statusbar_init"
+    fn statusbar_poll_click() -> i32 = "lilt_statusbar_poll_click"
+    fn statusbar_update(icon: std.ffi.CStr, value: std.ffi.CStr, tooltip: std.ffi.CStr, width: f64) = "lilt_statusbar_update"
+    fn statusbar_anchor(panel_w: f64, mut out_x: f64, mut out_y: f64) -> i32 = "lilt_statusbar_anchor"
+    fn copy_to_clipboard(text: std.ffi.CStr) = "lilt_copy_to_clipboard"
+    fn haptic_align() = "lilt_haptic_align"
+    fn open_activity_monitor() -> i32 = "lilt_open_activity_monitor"
+    fn login_item_enabled() -> i32 = "lilt_login_item_enabled"
+    fn toggle_login_item() -> i32 = "lilt_toggle_login_item"
+    fn prefs_get_bool(key: std.ffi.CStr) -> i32 = "lilt_prefs_get_bool"
+    fn prefs_set_bool(key: std.ffi.CStr, value: i32) = "lilt_prefs_set_bool"
+    fn prefs_get_int(key: std.ffi.CStr, fallback: i32) -> i32 = "lilt_prefs_get_int"
+    fn prefs_set_int(key: std.ffi.CStr, value: i32) = "lilt_prefs_set_int"
+    fn format_clock(epoch_s: f64, @ptr mut out: [u8], cap: i32) -> i32 = "lilt_format_clock"
+}
+
+pub fn format_clock_str(epoch_s: f64) -> str needs { MacShell } {
+    let buf: [u8; 32] = [0; 32]
+    let n = MacShell.format_clock(epoch_s, mut buf, 32)
+    if n <= 0 { return "" }
+    lilt_core.c_bytes_to_str(buf)
+}
+
+pub fn update_statusbar_str(icon: str, value: str, tooltip: str, width: f64) needs { MacShell } {
+    provide { std.mem.Arena } {
+        let c_icon = std.ffi.CStr.from_str(icon) ?? c"cpu"
+        let c_val = std.ffi.CStr.from_str(value) ?? c"–"
+        let c_tip = std.ffi.CStr.from_str(tooltip) ?? c"Lilt"
+        MacShell.statusbar_update(c_icon, c_val, c_tip, width)
+    }
+}
+
+pub fn copy_text(text: str) needs { MacShell } {
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(text)).ok() is .Some(cs) {
+            MacShell.copy_to_clipboard(cs)
+        }
+    }
+}

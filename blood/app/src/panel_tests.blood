@@ -1,0 +1,41 @@
+namespace lilt_app
+
+test "headless UI layout and render across Live, Rewind, and Stacked Bars modes" {
+    let state = AppState.make_preview_state()
+    let shell = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512u64, 422.0, 616.0)
+
+    // 1. Live mode (Line chart)
+    let k1 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+        draw_panel(st, mut v)
+    }
+    assert !(k1 is .Idle)
+    assert scene.pointer_routes_len() > 0
+
+    // 2. Rewind mode (scrub to peak at index 12)
+    state.history.inspect(12)
+    scene.invalidate()
+    let k2 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+        draw_panel(st, mut v)
+    }
+    assert !(k2 is .Idle)
+
+    // 3. Stacked Bars mode
+    state.bars = true
+    scene.invalidate()
+    let k3 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+        draw_panel(st, mut v)
+    }
+    assert !(k3 is .Idle)
+
+    // 4. Settings overlay + Disk hardware scope + Context overlay
+    state.settings_open = true
+    state.metric = .Disk
+    state.show_devices = true
+    state.context_target = .Some(ContextTarget { name: "Xcode", pid: .Some(4231) })
+    scene.invalidate()
+    let k4 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+        draw_panel(st, mut v)
+    }
+    assert !(k4 is .Idle)
+}

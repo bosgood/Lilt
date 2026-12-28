@@ -1,0 +1,24 @@
+Package {
+    name: "lilt_core"
+    ffi: Ffi {
+        symbols: [
+            "systemStats",
+            "taskStats",
+            "linkStats",
+            "deviceStats",
+            "secondsPerTick",
+            "lilt_uptime_s",
+            "lilt_wall_s",
+            "lilt_thermal_state",
+            "lilt_processor_count",
+            "lilt_self_phys_footprint",
+            "lilt_self_pid",
+        ]
+        macos: Link {
+            c_sources: ["c/Probe.c", "c/Platform.c"]
+            include_dirs: ["c"]
+            c_flags: ["-O2", "-Wall", "-Wextra"]
+            frameworks: ["IOKit", "CoreFoundation"]
+        }
+    }
+}

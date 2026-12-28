@@ -1,0 +1,172 @@
+{
+  "bench_process_phys_footprint_bytes": 7881280,
+  "build_and_size": {
+    "app_binary_bytes": 1033904,
+    "app_bundle_bytes": 2056192,
+    "clean_build_s": 6.8087,
+    "incremental_build_s": 4.266,
+    "unit_test_s": 2.9284
+  },
+  "environment": {
+    "arch": "arm64",
+    "cores": 18,
+    "cpu": "Apple M5 Pro",
+    "macos_version": "27.2.1",
+    "ram_bytes": 68719476736,
+    "toolchain": "Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)"
+  },
+  "implementation": "swift",
+  "live_breakdown": {
+    "frame_on_live_reading": {
+      "checksum": "7603873207907707888",
+      "iterations": 100,
+      "mean_us": 48.48496000000001,
+      "min_us": 47.75,
+      "p50_us": 48.125,
+      "p95_us": 50.792,
+      "p99_us": 57.334,
+      "stddev_us": 1.577131681825644
+    },
+    "observed_counts": {
+      "devices": 0,
+      "links": 7,
+      "nettop_processes": 0,
+      "tasks_collected": 917,
+      "tasks_visible": 1259
+    },
+    "probe_deviceStats": {
+      "checksum": "0",
+      "iterations": 50,
+      "mean_us": 7.465019999999999,
+      "min_us": 6.833,
+      "p50_us": 7.125,
+      "p95_us": 9.041,
+      "p99_us": 9.209,
+      "stddev_us": 0.6766341515930456
+    },
+    "probe_linkStats": {
+      "checksum": "385",
+      "iterations": 50,
+      "mean_us": 670.6550199999999,
+      "min_us": 644.083,
+      "p50_us": 667.667,
+      "p95_us": 703.625,
+      "p99_us": 708.792,
+      "stddev_us": 14.411709562359222
+    },
+    "probe_systemStats": {
+      "checksum": "2644140959600",
+      "iterations": 50,
+      "mean_us": 55.46998000000001,
+      "min_us": 42.292,
+      "p50_us": 49.75,
+      "p95_us": 72.875,
+      "p99_us": 123.208,
+      "stddev_us": 22.53360827151936
+    },
+    "probe_taskStats": {
+      "checksum": "7987279",
+      "iterations": 30,
+      "mean_us": 1581.0957999999998,
+      "min_us": 1424.292,
+      "p50_us": 1568.666,
+      "p95_us": 1676.375,
+      "p99_us": 1780.333,
+      "stddev_us": 101.71294688939133
+    },
+    "reading_collect_total": {
+      "checksum": "5112788492",
+      "iterations": 25,
+      "mean_us": 2350.78684,
+      "min_us": 2242.792,
+      "p50_us": 2321.5,
+      "p95_us": 2506.042,
+      "p99_us": 2526.584,
+      "stddev_us": 87.84890850378656
+    },
+    "traffic_nettop_snapshot": {
+      "checksum": "0",
+      "iterations": 5,
+      "mean_us": 86265.1084,
+      "min_us": 79202.625,
+      "p50_us": 85756.917,
+      "p95_us": 89603.666,
+      "p99_us": 89603.666,
+      "stddev_us": 4795.735248058247
+    }
+  },
+  "microbenchmarks": {
+    "format_units_10k": {
+      "checksum": "10123440",
+      "iterations": 50,
+      "mean_us": 15583.458380000002,
+      "min_us": 15116.042,
+      "p50_us": 15482.417,
+      "p95_us": 16141.917,
+      "p99_us": 17047.417,
+      "stddev_us": 533.8879787538518
+    },
+    "frame_2000_tasks": {
+      "checksum": "7162235186357319018",
+      "iterations": 100,
+      "mean_us": 98.24582999999998,
+      "min_us": 90.458,
+      "p50_us": 96.833,
+      "p95_us": 104.584,
+      "p99_us": 123.583,
+      "stddev_us": 6.900089194351037
+    },
+    "frame_500_tasks": {
+      "checksum": "2312989806659767776",
+      "iterations": 200,
+      "mean_us": 36.60128500000002,
+      "min_us": 35.292,
+      "p50_us": 36.25,
+      "p95_us": 38.25,
+      "p99_us": 40.583,
+      "stddev_us": 1.111982083735049
+    },
+    "history_200_appends": {
+      "checksum": "11550",
+      "iterations": 100,
+      "mean_us": 718.0625400000001,
+      "min_us": 636.208,
+      "p50_us": 719.542,
+      "p95_us": 758.834,
+      "p99_us": 764.625,
+      "stddev_us": 24.855429034179455
+    },
+    "timeline_100_bars_and_hit": {
+      "checksum": "1151265500",
+      "iterations": 500,
+      "mean_us": 33.30699600000001,
+      "min_us": 32.417,
+      "p50_us": 32.75,
+      "p95_us": 35.875,
+      "p99_us": 41.167,
+      "stddev_us": 2.1657820980367206
+    },
+    "traffic_parse_500": {
+      "checksum": "3308972842560",
+      "iterations": 200,
+      "mean_us": 576.66689,
+      "min_us": 525.666,
+      "p50_us": 575.083,
+      "p95_us": 619.083,
+      "p99_us": 649.75,
+      "stddev_us": 20.290144663363076
+    }
+  },
+  "parity": {
+    "details": [],
+    "failed": 0,
+    "passed": 25,
+    "synthetic_500_cpu": 25,
+    "synthetic_500_digest": "9569280973679766600",
+    "synthetic_500_disk": 17581397.333333336,
+    "synthetic_500_mem": 65.625,
+    "synthetic_500_net": 1540000,
+    "synthetic_500_top_cpu_pid": 542,
+    "synthetic_500_top_mem_pid": 528
+  }
+}

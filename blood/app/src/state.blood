@@ -1,0 +1,273 @@
+namespace lilt_app
+
+@derive(Copy, Eq)
+pub enum PanelWin {
+    Main
+}
+
+pub enum Msg {
+    SampleTick
+    StatusBarClicked
+    SelectMetric(lilt_core.Metric)
+    SetMenuMetric(lilt_core.Metric)
+    ToggleBars
+    SetBars(bool)
+    SetSpan(i32)
+    TogglePin
+    TogglePause
+    Scrub(u64)
+    Resume
+    StepHistory(i64)
+    SetHardwareScope(bool)
+    ToggleSettings
+    ToggleLoginItem
+    OpenActivityMonitor
+    OpenRowContext { name: str, pid: Option<i32> }
+    CloseOverlays
+    CopyName(str)
+    CopyPid(i32)
+    DismissMessage
+    EscapeKey
+    PanelClosed
+    Quit
+}
+
+pub struct ContextTarget {
+    pub name: str
+    pub pid: Option<i32>
+}
+
+pub struct AppState {
+    pub history: lilt_core.History
+    pub cadence: lilt_core.Cadence
+    pub collector: lilt_core.Collector
+    pub previous: Option<lilt_core.Reading>
+    pub last_sample_date: f64
+    pub next_sample_ns: u64
+    pub tick_s: f64
+    pub processor_count: i32
+    pub tz_offset_s: i64
+
+    pub metric: lilt_core.Metric = lilt_core.Metric.Cpu
+    pub menu_metric: lilt_core.Metric = lilt_core.Metric.Cpu
+    pub span: i32 = 60
+    pub bars: bool = false
+    pub show_devices: bool = false
+    pub show_interfaces: bool = false
+    pub pinned: bool = false
+    pub panel_open: bool = false
+    pub settings_open: bool = false
+    pub login_enabled: bool = false
+    pub context_target: Option<ContextTarget> = .None
+    pub message: Option<str> = .None
+
+    pub status_fd: i32 = -1
+    pub panel_origin: ui.app.Point = ui.app.Point { x: 960.0, y: 34.0 }
+    pub last_scrub_pick: Option<u64> = .None
+}
+
+pub fn metric_from_int(v: i32) -> lilt_core.Metric {
+    match v {
+        1 => lilt_core.Metric.Memory,
+        2 => lilt_core.Metric.Disk,
+        3 => lilt_core.Metric.Network,
+        _ => lilt_core.Metric.Cpu,
+    }
+}
+
+pub fn metric_icon(m: lilt_core.Metric) -> str {
+    match m {
+        lilt_core.Metric.Cpu => "cpu",
+        lilt_core.Metric.Memory => "memorychip",
+        lilt_core.Metric.Disk => "internaldrive",
+        lilt_core.Metric.Network => "arrow.up.arrow.down",
+    }
+}
+
+pub fn metric_labels(m: lilt_core.Metric) -> Vec<str> {
+    match m {
+        lilt_core.Metric.Cpu => ["User", "System"],
+        lilt_core.Metric.Memory => ["Anon", "Wired", "Compressed"],
+        lilt_core.Metric.Disk => ["Read", "Write"],
+        lilt_core.Metric.Network => ["Down", "Up"],
+    }
+}
+
+pub fn AppState.is_paused(s: AppState) -> bool {
+    s.history.frozen.is_some()
+}
+
+pub fn AppState.is_hardware(s: AppState) -> bool {
+    (s.metric is .Disk && s.show_devices) || (s.metric is .Network && s.show_interfaces)
+}
+
+pub fn AppState.shown_indices(s: AppState) -> (u64, u64) {
+    let total = match s.history.frozen {
+        .Some(f) => f.len(),
+        .None => s.history.frames.len(),
+    }
+    if total == 0 { return (0, 0) }
+    let last_date = match s.history.frozen {
+        .Some(f) => f[total - 1].date,
+        .None => match s.history.frames.back() {
+            .Some(b) => b.date,
+            .None => 0.0,
+        },
+    }
+    let cutoff = s.span.to_f64() + 0.25
+    let start = total
+    let i = total
+    while i > 0 {
+        i -= 1
+        let d = match s.history.frozen {
+            .Some(f) => f[i].date,
+            .None => match s.history.frames.get(i) {
+                .Some(fr) => fr.date,
+                .None => 0.0,
+            },
+        }
+        if last_date - d <= cutoff {
+            start = i
+        } else {
+            break
+        }
+    }
+    (start, total)
+}
+
+pub fn AppState.frame_at(s: AppState, idx: u64) -> Option<view lilt_core.Frame> {
+    match s.history.frozen {
+        .Some(f) => f.get_view(idx),
+        .None => s.history.frames.get(idx),
+    }
+}
+
+pub fn AppState.sync_status_bar(s: AppState) needs { MacShell } {
+    let m = s.menu_metric
+    let val: Option<f64> = match s.history.frames.back() {
+        .Some(f) => f.value(m, s.show_devices),
+        .None => .None,
+    }
+    let formatted = m.format(val)
+    let tip = if m is .Disk && s.show_devices {
+        "Lilt · Device disk I/O"
+    } else {
+        "Lilt · ${m.title()}"
+    }
+    let w = if m.is_percent() { 64.0 } else { 100.0 }
+    update_statusbar_str(metric_icon(m), formatted, tip, w)
+}
+
+pub fn AppState.refresh_anchor(mut s: AppState) needs { MacShell } {
+    let ax = 0.0
+    let ay = 0.0
+    let _ = MacShell.statusbar_anchor(422.0, mut ax, mut ay)
+    s.panel_origin = ui.app.Point { x: ax.to_f32(), y: ay.to_f32() }
+}
+
+pub fn AppState.sample_once(mut s: AppState) needs { lilt_core.Probe, std.sys.Process, MacShell } {
+    let start_ns = std.perf.now_ns()
+    let traffic = lilt_core.snapshot_traffic()
+    let captured = lilt_core.Probe.uptime_s()
+    let now = s.collector.collect()
+    now.traffic = move traffic
+    now.traffic_time = .Some(captured)
+    let wall = lilt_core.Probe.wall_s()
+    let gap = wall - s.last_sample_date
+    let prev_view: Option<view lilt_core.Reading> = if lilt_core.valid_interval(gap) {
+        match s.previous {
+            .Some(p) => .Some(p),
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let frame = lilt_core.Frame.compute(now, prev_view, wall, s.tick_s)
+    let delay_s = s.cadence.delay(frame, s.panel_open)
+    s.last_sample_date = wall
+    s.previous = .Some(move now)
+    s.history.append(move frame)
+    s.next_sample_ns = start_ns + delay_s.to_u64() * 1_000_000_000
+    s.sync_status_bar()
+}
+
+pub fn format_hms_utc_offset(epoch_s: f64, tz_offset_s: i64) -> str {
+    let total = epoch_s.to_i64() + tz_offset_s
+    let rem = total % 86400
+    let day_s = if rem < 0 { rem + 86400 } else { rem }
+    let hh = (day_s / 3600).to_u64()
+    let mm = ((day_s % 3600) / 60).to_u64()
+    let ss = (day_s % 60).to_u64()
+    let out: str = ""
+    if hh < 10 { out.push("0") }
+    std.text.push_u64(mut out, hh)
+    out.push(":")
+    if mm < 10 { out.push("0") }
+    std.text.push_u64(mut out, mm)
+    out.push(":")
+    if ss < 10 { out.push("0") }
+    std.text.push_u64(mut out, ss)
+    out
+}
+
+pub fn AppState.make_preview_state() -> AppState {
+    let series: [u64; 31] = [
+        19, 24, 21, 14, 16, 19, 29, 22, 21, 19, 24, 68, 88, 64, 41, 43,
+        26, 23, 28, 17, 13, 14, 18, 21, 37, 32, 30, 46, 43, 36, 38,
+    ]
+    let gib: u64 = 1024 * 1024 * 1024
+    let sys = lilt_core.SystemStats {
+        total: 16 * gib,
+        used: 12 * gib,
+        wired: 3 * gib,
+        compressed: 2 * gib,
+        free_disk: 120_000_000_000,
+        disk_size: 500_000_000_000,
+        battery: 82,
+    }
+    let h = lilt_core.History.new()
+    let app_names: [str; 5] = ["Xcode", "Safari", "Finder", "Music", "WindowServer"]
+    let cpu_mults: [f64; 5] = [3.8, 1.2, 0.43, 0.15, 0.1]
+    let mem_mibs: [f64; 5] = [1820.0, 763.0, 120.0, 312.0, 240.0]
+
+    for i in 0..31 {
+        let n = series[i].to_f64()
+        let sample = lilt_core.Reading.empty((i * 2).to_f64(), sys)
+        sample.visible = 640
+        let f = lilt_core.Frame.compute(sample, .None, 1766412000.0 + (i * 2).to_f64(), 0.01)
+        f.coverage = "420 of 640 processes visible"
+        f.values[0] = .Some(n)
+        f.kernel_share = .Some(n * (0.18 + (i % 4).to_f64() * 0.06))
+        let net_tot = ((i + 6).to_f64()) * n * 210.0
+        let disk_tot = n * n * 1300.0
+        f.values[3] = .Some(net_tot)
+        f.values[2] = .Some(disk_tot)
+        let frac = (2 + (i % 6)).to_f64() / 10.0
+        f.pairs[2] = .Some((disk_tot * frac, disk_tot * (1.0 - frac)))
+        f.pairs[3] = .Some((net_tot * frac, net_tot * (1.0 - frac)))
+        f.cpu_leaders = Vec.with_capacity(5)
+        for j in 0..5 {
+            f.cpu_leaders.push(lilt_core.Row {
+                name: app_names[j].clone(),
+                id: .Some(lilt_core.Identity { pid: (4231 + j).to_i32(), birth: 0 }),
+                cpu: .Some(n * cpu_mults[j]),
+                memory: mem_mibs[j] * 1048576.0,
+                rates: .None,
+            })
+        }
+        h.append(move f)
+    }
+
+    AppState {
+        history: move h,
+        cadence: lilt_core.Cadence.new(),
+        collector: lilt_core.Collector.new(),
+        previous: .None,
+        last_sample_date: 1766412060.0,
+        next_sample_ns: 0,
+        tick_s: 1.0 / 24_000_000.0,
+        processor_count: 18,
+        tz_offset_s: 0,
+        panel_open: true,
+    }
+}
