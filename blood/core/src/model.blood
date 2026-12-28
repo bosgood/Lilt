@@ -701,7 +701,7 @@ pub fn History.append(mut h: History, move frame: Frame) {
             break
         }
     }
-    while h.frames.len() > 160 {
+    while h.frames.len() > 320 {
         let _ = h.frames.pop_front()
     }
 }

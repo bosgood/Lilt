@@ -40,11 +40,9 @@ pub struct ContextTarget {
 
 pub struct AppState {
     pub history: lilt_core.History
-    pub cadence: lilt_core.Cadence
     pub collector: lilt_core.Collector
     pub previous: Option<lilt_core.Reading>
     pub last_sample_date: f64
-    pub next_sample_ns: u64
     pub tick_s: f64
     pub processor_count: i32
     pub tz_offset_s: i64
@@ -169,7 +167,6 @@ pub fn AppState.refresh_anchor(mut s: AppState) -> bool needs { MacShell } {
 }
 
 pub fn AppState.sample_once(mut s: AppState) needs { lilt_core.Probe, std.sys.Process, MacShell } {
-    let start_ns = std.perf.now_ns()
     let traffic = lilt_core.snapshot_traffic()
     let captured = lilt_core.Probe.uptime_s()
     let now = s.collector.collect()
@@ -186,11 +183,9 @@ pub fn AppState.sample_once(mut s: AppState) needs { lilt_core.Probe, std.sys.Pr
         .None
     }
     let frame = lilt_core.Frame.compute(now, prev_view, wall, s.tick_s)
-    let delay_s = s.cadence.delay(frame, s.panel_open)
     s.last_sample_date = wall
     s.previous = .Some(move now)
     s.history.append(move frame)
-    s.next_sample_ns = start_ns + delay_s.to_u64() * 1_000_000_000
     s.sync_status_bar()
 }
 
@@ -263,11 +258,9 @@ pub fn AppState.make_preview_state() -> AppState {
 
     AppState {
         history: move h,
-        cadence: lilt_core.Cadence.new(),
         collector: lilt_core.Collector.new(),
         previous: .None,
         last_sample_date: 1766412060.0,
-        next_sample_ns: 0,
         tick_s: 1.0 / 24_000_000.0,
         processor_count: 18,
         tz_offset_s: 0,

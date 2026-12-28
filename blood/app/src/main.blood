@@ -38,9 +38,6 @@ priv fn update(
             s.context_target = .None
             if s.panel_open {
                 let _ = s.refresh_anchor()
-                // Schedule faster 3s cadence promptly when panel opens
-                let soon = std.perf.now_ns() + 3_000_000_000
-                if s.next_sample_ns > soon { s.next_sample_ns = soon }
             } else {
                 s.history.resume()
                 s.pinned = false
@@ -294,11 +291,9 @@ pub fn main() -> u8 {
 
                     let state = AppState {
                         history: lilt_core.History.new(),
-                        cadence: lilt_core.Cadence.new(),
                         collector: lilt_core.Collector.new(),
                         previous: .None,
                         last_sample_date: -1.0e12,
-                        next_sample_ns: std.perf.now_ns(),
                         tick_s: lilt_core.Probe.seconds_per_tick(),
                         processor_count: lilt_core.Probe.processor_count(),
                         tz_offset_s: tz,
@@ -312,7 +307,7 @@ pub fn main() -> u8 {
                     state.sample_once()
                     let anchored = state.refresh_anchor()
                     if show_on_launch && !anchored {
-                        state.reanchor_ns = .Some(std.perf.now_ns() + 120_000_000)
+                        state.reanchor_ns = .Some(ui.WindowHost.now_ns() + 120_000_000)
                     }
 
                     let runner = ui.app.Runner.open<PanelWin, Msg>()
@@ -336,7 +331,7 @@ pub fn main() -> u8 {
                             sh.window_with(PanelWin.Main, "Lilt", spec)
                             sh.on_close(Msg.PanelClosed)
                             sh.on_quit(Msg.Quit)
-                            sh.at("sample", st.next_sample_ns, Msg.SampleTick)
+                            sh.every("sample", std.time.seconds(1), Msg.SampleTick)
                             if st.reanchor_ns is .Some(deadline) {
                                 sh.at("reanchor", deadline, Msg.Reanchor)
                             }
