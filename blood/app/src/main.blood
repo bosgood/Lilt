@@ -25,13 +25,19 @@ priv fn update(
         Msg.SampleTick => {
             s.sample_once()
         },
+        Msg.Reanchor => {
+            s.reanchor_ns = .None
+            if s.panel_open {
+                let _ = s.refresh_anchor()
+            }
+        },
         Msg.StatusBarClicked => {
             let _ = MacShell.statusbar_poll_click()
             s.panel_open = !s.panel_open
             s.settings_open = false
             s.context_target = .None
             if s.panel_open {
-                s.refresh_anchor()
+                let _ = s.refresh_anchor()
                 // Schedule faster 3s cadence promptly when panel opens
                 let soon = std.perf.now_ns() + 3_000_000_000
                 if s.next_sample_ns > soon { s.next_sample_ns = soon }
@@ -304,7 +310,10 @@ pub fn main() -> u8 {
                     }
                     state.sync_status_bar()
                     state.sample_once()
-                    if show_on_launch { state.refresh_anchor() }
+                    let anchored = state.refresh_anchor()
+                    if show_on_launch && !anchored {
+                        state.reanchor_ns = .Some(std.perf.now_ns() + 120_000_000)
+                    }
 
                     let runner = ui.app.Runner.open<PanelWin, Msg>()
                     defer runner.close()
@@ -327,6 +336,9 @@ pub fn main() -> u8 {
                             sh.on_close(Msg.PanelClosed)
                             sh.on_quit(Msg.Quit)
                             sh.at("sample", st.next_sample_ns, Msg.SampleTick)
+                            if st.reanchor_ns is .Some(deadline) {
+                                sh.at("reanchor", deadline, Msg.Reanchor)
+                            }
                             if st.status_fd >= 0 {
                                 sh.fd(st.status_fd, Msg.StatusBarClicked)
                             }

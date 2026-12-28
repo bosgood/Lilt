@@ -100,38 +100,56 @@ void lilt_statusbar_update(const char *icon_name, const char *value_text, const 
     }
 }
 
-// Returns the top-left screen point (in top-down logical points) for anchoring the 422pt panel
-// directly below the status bar item.
-int lilt_statusbar_anchor(double panel_w, double *out_x, double *out_y) {
+// Returns the Cocoa bottom-left screen origin for anchoring the (panel_w x panel_h)
+// FloatingPanel directly below the status bar item (matches NSWindow setFrameOrigin:).
+// Returns 1 if anchored directly to the laid-out status bar button, 0 if top-right fallback.
+int lilt_statusbar_anchor(double panel_w, double panel_h, double *out_x, double *out_y) {
     @autoreleasepool {
-        if (!g_status_item || !g_status_item.button || !g_status_item.button.window) {
-            NSScreen *main = [NSScreen mainScreen];
-            if (main) {
-                NSRect vf = main.visibleFrame;
-                *out_x = vf.origin.x + vf.size.width - panel_w - 12.0;
-                *out_y = 34.0;
-                return 1;
+        NSScreen *scr = nil;
+        NSRect screenRect = NSZeroRect;
+        BOOL has_btn = NO;
+        if (g_status_item && g_status_item.button && g_status_item.button.window) {
+            NSStatusBarButton *btn = g_status_item.button;
+            NSRect winRect = [btn convertRect:btn.bounds toView:nil];
+            screenRect = [btn.window convertRectToScreen:winRect];
+            scr = btn.window.screen ?: [NSScreen mainScreen];
+            NSRect checkVf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 875);
+            // Guard against unpositioned NSStatusBarWindow before first run-loop turn.
+            if (screenRect.size.width > 0.0 && screenRect.size.height > 0.0 &&
+                screenRect.origin.y >= checkVf.origin.y + checkVf.size.height - 60.0) {
+                has_btn = YES;
             }
-            *out_x = 100.0;
-            *out_y = 34.0;
-            return 0;
         }
-        NSStatusBarButton *btn = g_status_item.button;
-        NSRect winRect = [btn convertRect:btn.bounds toView:nil];
-        NSRect screenRect = [btn.window convertRectToScreen:winRect];
-        NSScreen *scr = btn.window.screen ?: [NSScreen mainScreen];
-        NSRect full = scr ? scr.frame : NSMakeRect(0, 0, 1440, 900);
-        double centerX = screenRect.origin.x + screenRect.size.width * 0.5;
-        double x = centerX - panel_w * 0.5;
-        double minX = full.origin.x + 8.0;
-        double maxX = full.origin.x + full.size.width - panel_w - 8.0;
-        if (x < minX) x = minX;
-        if (x > maxX) x = maxX;
-        // Convert Cocoa bottom-up Y to top-down logical Y for pkg/ui FloatingPanel origin.
-        double topY = (full.origin.y + full.size.height) - screenRect.origin.y + 6.0;
+        if (!scr) {
+            scr = [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
+        }
+        NSRect vf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 875);
+        double x;
+        double y;
+        if (has_btn) {
+            double centerX = screenRect.origin.x + screenRect.size.width * 0.5;
+            x = centerX - panel_w * 0.5;
+            // Cocoa Y increases upward: place the panel's top edge 6pt below the menu bar item.
+            y = screenRect.origin.y - panel_h - 6.0;
+        } else {
+            x = vf.origin.x + vf.size.width - panel_w - 12.0;
+            y = vf.origin.y + vf.size.height - panel_h - 6.0;
+        }
+        double minX = vf.origin.x + 8.0;
+        double maxX = vf.origin.x + vf.size.width - panel_w - 8.0;
+        if (maxX >= minX) {
+            if (x < minX) x = minX;
+            if (x > maxX) x = maxX;
+        }
+        double minY = vf.origin.y + 8.0;
+        double maxY = vf.origin.y + vf.size.height - panel_h - 4.0;
+        if (maxY >= minY) {
+            if (y < minY) y = minY;
+            if (y > maxY) y = maxY;
+        }
         *out_x = x;
-        *out_y = topY;
-        return 1;
+        *out_y = y;
+        return has_btn ? 1 : 0;
     }
 }
 

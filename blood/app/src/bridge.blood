@@ -4,7 +4,7 @@ pub extern service MacShell {
     fn statusbar_init() -> i32 = "lilt_statusbar_init"
     fn statusbar_poll_click() -> i32 = "lilt_statusbar_poll_click"
     fn statusbar_update(icon: std.ffi.CStr, value: std.ffi.CStr, tooltip: std.ffi.CStr, width: f64) = "lilt_statusbar_update"
-    fn statusbar_anchor(panel_w: f64, mut out_x: f64, mut out_y: f64) -> i32 = "lilt_statusbar_anchor"
+    fn statusbar_anchor(panel_w: f64, panel_h: f64, mut out_x: f64, mut out_y: f64) -> i32 = "lilt_statusbar_anchor"
     fn copy_to_clipboard(text: std.ffi.CStr) = "lilt_copy_to_clipboard"
     fn haptic_align() = "lilt_haptic_align"
     fn open_activity_monitor() -> i32 = "lilt_open_activity_monitor"
