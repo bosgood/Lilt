@@ -317,6 +317,7 @@ pub fn main() -> u8 {
 
                     let runner = ui.app.Runner.open<PanelWin, Msg>()
                     defer runner.close()
+                    let dock_hidden = false
 
                     while runner.next(
                         mut state,
@@ -325,7 +326,7 @@ pub fn main() -> u8 {
                                 kind: ui.app.WindowKind.FloatingPanel {
                                     size: ui.Size { w: 422.0, h: 616.0 },
                                     origin: .Some(st.panel_origin),
-                                    focus: ui.PanelFocus.Activating,
+                                    focus: ui.PanelFocus.NonActivating,
                                     close: ui.app.ClosePolicy.Hide,
                                     visible: st.panel_open,
                                 },
@@ -345,7 +346,15 @@ pub fn main() -> u8 {
                         },
                         { _wid, st, mut v => draw_panel(st, mut v) },
                         { mut st, move msg, mut cmds => update(mut st, move msg, mut cmds) },
-                    ) {}
+                    ) {
+                        if !dock_hidden {
+                            let h = runner.window_handle(PanelWin.Main)
+                            if h != 0u64 {
+                                let _ = ui.WindowHost.set_dock_icon_visible(h, 0u64)
+                                dock_hidden = true
+                            }
+                        }
+                    }
                     0
                 }
             }

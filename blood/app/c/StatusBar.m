@@ -110,8 +110,8 @@ int lilt_statusbar_anchor(double panel_w, double panel_h, double *out_x, double 
         BOOL has_btn = NO;
         if (g_status_item && g_status_item.button && g_status_item.button.window) {
             NSStatusBarButton *btn = g_status_item.button;
-            NSRect winRect = [btn convertRect:btn.bounds toView:nil];
-            screenRect = [btn.window convertRectToScreen:winRect];
+            // Use the status item window's screen frame directly (avoids flipped button bounds inset).
+            screenRect = btn.window.frame;
             scr = btn.window.screen ?: [NSScreen mainScreen];
             NSRect checkVf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 875);
             // Guard against unpositioned NSStatusBarWindow before first run-loop turn.
@@ -129,8 +129,10 @@ int lilt_statusbar_anchor(double panel_w, double panel_h, double *out_x, double 
         if (has_btn) {
             double centerX = screenRect.origin.x + screenRect.size.width * 0.5;
             x = centerX - panel_w * 0.5;
-            // Cocoa Y increases upward: place the panel's top edge 6pt below the menu bar item.
-            y = screenRect.origin.y - panel_h - 6.0;
+            // Cocoa Y increases upward: anchor top edge 6pt below the menu bar.
+            double barBottom = vf.origin.y + vf.size.height;
+            if (screenRect.origin.y < barBottom) barBottom = screenRect.origin.y;
+            y = barBottom - panel_h - 6.0;
         } else {
             x = vf.origin.x + vf.size.width - panel_w - 12.0;
             y = vf.origin.y + vf.size.height - panel_h - 6.0;
