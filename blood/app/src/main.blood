@@ -262,9 +262,14 @@ pub fn main() -> u8 {
             let args = std.os.args()
             let show_on_launch = false
             let bench_ui = false
+            let validate_gpu = false
             for a in args {
                 if a == "--show" { show_on_launch = true }
                 if a == "--bench-ui" { bench_ui = true }
+                if a == "--validate-gpu" { validate_gpu = true }
+            }
+            if validate_gpu {
+                return run_validate_gpu()
             }
             if bench_ui {
                 let res = UiBenchOut {

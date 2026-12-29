@@ -1,18 +1,170 @@
 namespace lilt_app
 
+@derive(Copy)
+priv struct PlotCoverage {
+    quads: u64 = 0
+    tris: u64 = 0
+    strokes: u64 = 0
+    q0: u64 = 0
+    q1: u64 = 0
+    q2: u64 = 0
+    q3: u64 = 0
+    min_nx: f32 = 2.0
+    max_nx: f32 = -1.0
+    out_of_bounds: u64 = 0
+}
+
+priv fn record_x(mut cov: PlotCoverage, x_lo: f32, x_hi: f32, plot_x: f32, plot_w: f32) {
+    let mid = (x_lo + x_hi) * 0.5
+    let nx_lo = (x_lo - plot_x) / plot_w
+    let nx_hi = (x_hi - plot_x) / plot_w
+    let nx_mid = (mid - plot_x) / plot_w
+    if nx_lo < cov.min_nx { cov.min_nx = nx_lo }
+    if nx_hi > cov.max_nx { cov.max_nx = nx_hi }
+    if nx_mid < 0.25 {
+        cov.q0 += 1
+    } else if nx_mid < 0.50 {
+        cov.q1 += 1
+    } else if nx_mid < 0.75 {
+        cov.q2 += 1
+    } else {
+        cov.q3 += 1
+    }
+}
+
+priv fn measure_plot_coverage(fb: ui.engine.FrameBuffers, box_r: ui.Rect, margin: f32) -> PlotCoverage {
+    let cov = PlotCoverage {}
+    let px = box_r.x + margin
+    let py = box_r.y + margin
+    let pw = box_r.w - 2.0 * margin
+    let ph = box_r.h - 2.0 * margin
+    if pw <= 0.0 || ph <= 0.0 { return cov }
+
+    for i in 0..fb.quads.len() {
+        let r = std.simd.f32x4.to_array(fb.quads[i].rect)
+        let qx = r[0]
+        let qy = r[1]
+        let qw = r[2]
+        let qh = r[3]
+        // Must lie inside this chart box
+        if qx < box_r.x - 1.5 || qy < box_r.y - 1.5 { continue }
+        if qx + qw > box_r.x + box_r.w + 1.5 || qy + qh > box_r.y + box_r.h + 1.5 { continue }
+        // Skip container backdrop or full-width horizontal grid rules
+        if qw >= pw * 0.92 && (qh <= 1.5 || qh >= ph * 0.90) { continue }
+        if qw <= 0.0 || qh <= 0.0 { continue }
+        cov.quads += 1
+        record_x(mut cov, qx, qx + qw, px, pw)
+        if qx < px - 2.0 || qx + qw > px + pw + 2.0 || qy < py - 10.0 || qy + qh > py + ph + 2.0 {
+            cov.out_of_bounds += 1
+        }
+    }
+
+    for i in 0..fb.tris.len() {
+        let a = std.simd.f32x2.to_array(fb.tris[i].a)
+        let b = std.simd.f32x2.to_array(fb.tris[i].b)
+        let c = std.simd.f32x2.to_array(fb.tris[i].c)
+        let minx = if a[0] < b[0] { if a[0] < c[0] { a[0] } else { c[0] } } else { if b[0] < c[0] { b[0] } else { c[0] } }
+        let maxx = if a[0] > b[0] { if a[0] > c[0] { a[0] } else { c[0] } } else { if b[0] > c[0] { b[0] } else { c[0] } }
+        let miny = if a[1] < b[1] { if a[1] < c[1] { a[1] } else { c[1] } } else { if b[1] < c[1] { b[1] } else { c[1] } }
+        let maxy = if a[1] > b[1] { if a[1] > c[1] { a[1] } else { c[1] } } else { if b[1] > c[1] { b[1] } else { c[1] } }
+        if minx < box_r.x - 1.5 || miny < box_r.y - 1.5 { continue }
+        if maxx > box_r.x + box_r.w + 1.5 || maxy > box_r.y + box_r.h + 1.5 { continue }
+        cov.tris += 1
+        record_x(mut cov, minx, maxx, px, pw)
+    }
+
+    for i in 0..fb.strokes.len() {
+        let ctrl = std.simd.f32x4.to_array(fb.strokes[i].ctrl)
+        let endw = std.simd.f32x4.to_array(fb.strokes[i].end_w)
+        let x0 = ctrl[0]
+        let y0 = ctrl[1]
+        let x2 = endw[0]
+        let y2 = endw[1]
+        let minx = if x0 < x2 { x0 } else { x2 }
+        let maxx = if x0 > x2 { x0 } else { x2 }
+        let miny = if y0 < y2 { y0 } else { y2 }
+        let maxy = if y0 > y2 { y0 } else { y2 }
+        if minx < box_r.x - 1.5 || miny < box_r.y - 1.5 { continue }
+        if maxx > box_r.x + box_r.w + 1.5 || maxy > box_r.y + box_r.h + 1.5 { continue }
+        // Skip full-width horizontal grid lines
+        if maxx - minx >= pw * 0.95 && std.f64.abs((y2 - y0).to_f64()) < 0.5 { continue }
+        cov.strokes += 1
+        record_x(mut cov, minx, maxx, px, pw)
+    }
+
+    cov
+}
+
+priv fn find_rects_by_size(scene: ui.Scene<Msg>, target_w: f32, target_h: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for i in 0..scene.slab.shown.presented.len() {
+        let r = scene.slab.shown.presented[i]
+        if std.f64.abs((r.w - target_w).to_f64()) < 0.5 && std.f64.abs((r.h - target_h).to_f64()) < 0.5 {
+            // Deduplicate nested stacks with identical bounds
+            let dup = false
+            for j in 0..out.len() {
+                let o = out[j]
+                if std.f64.abs((o.x - r.x).to_f64()) < 0.5 && std.f64.abs((o.y - r.y).to_f64()) < 0.5 {
+                    dup = true
+                    break
+                }
+            }
+            if !dup { out.push(r) }
+        }
+    }
+    out
+}
+
+priv fn render_and_audit(state: AppState) -> (ui.Scene<Msg>, ui.engine.FrameBuffers, Vec<ui.LayoutFinding>) {
+    let shell = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512u64, 422.0, 616.0)
+    let k = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+        draw_panel(st, mut v)
+    }
+    assert !(k is .Idle)
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    let findings = ui.lint_layout_frame(scene, fb, ui.LayoutLintConfig {})
+    (move scene, move fb, move findings)
+}
+
+priv fn expect(cond: bool, msg: str) {
+    if !cond {
+        dbg(msg.clone())
+        assert false
+    }
+}
+
+priv fn assert_no_critical_lint_findings(findings: [ui.LayoutFinding], label: str) {
+    for i in 0..findings.len() {
+        let f = findings[i]
+        match f.rule {
+            ui.LayoutRule.CanvasOverflow
+            | ui.LayoutRule.DuplicateSiblingKey
+            | ui.LayoutRule.ContentOverflow
+            | ui.LayoutRule.ZeroSizeInteractive => {
+                expect(
+                    false,
+                    "UI lint failure in $label: ${f.detail} (node=${f.node} rect=[${f.rect.x},${f.rect.y},${f.rect.w},${f.rect.h}] measured=${f.measured} limit=${f.limit})",
+                )
+            },
+            _ => {},
+        }
+    }
+}
+
 test "headless UI layout and render across Live, Rewind, and Stacked Bars modes" {
     let state = AppState.make_preview_state()
     let shell = ui.FakeShell {}
     let scene = ui.Scene.open<Msg>(512u64, 422.0, 616.0)
 
-    // 1. Live mode (Line chart)
     let k1 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
         draw_panel(st, mut v)
     }
     assert !(k1 is .Idle)
     assert scene.pointer_routes_len() > 0
 
-    // 2. Rewind mode (scrub to peak at index 12)
     state.history.inspect(12)
     scene.invalidate()
     let k2 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
@@ -20,7 +172,6 @@ test "headless UI layout and render across Live, Rewind, and Stacked Bars modes"
     }
     assert !(k2 is .Idle)
 
-    // 3. Stacked Bars mode
     state.bars = true
     scene.invalidate()
     let k3 = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
@@ -28,7 +179,6 @@ test "headless UI layout and render across Live, Rewind, and Stacked Bars modes"
     }
     assert !(k3 is .Idle)
 
-    // 4. Settings overlay + Disk hardware scope + Context overlay
     state.settings_open = true
     state.metric = .Disk
     state.show_devices = true
@@ -38,4 +188,151 @@ test "headless UI layout and render across Live, Rewind, and Stacked Bars modes"
         draw_panel(st, mut v)
     }
     assert !(k4 is .Idle)
+}
+
+test "GPU validation: stacked bars span full chart width without truncation at 1m (60s) and 5m (300s)" {
+    for sp in [60i32, 300] {
+        let count: u64 = sp.to_u64()
+        for m in lilt_core.ALL_METRICS {
+            let state = make_1hz_state(count, sp, m, true, false)
+            let (scene, fb, findings) = render_and_audit(state)
+            assert_no_critical_lint_findings(findings, "bars span=$sp metric=${m.name()}")
+
+            let axis_w: f32 = if m.is_percent() { 36.0 } else { 68.0 }
+            let chart_w: f32 = 390.0 - axis_w
+            let mains = find_rects_by_size(scene, chart_w, 112.0)
+            expect(mains.len() == 1, "expected 1 main chart box for ${m.name()}")
+
+            let cov = measure_plot_coverage(fb, mains[0], 7.0)
+            let layers_per_bar: u64 = if m is .Memory { 3 } else { 2 }
+            let min_expected_prims = count * layers_per_bar
+            let drawn = cov.quads + cov.tris / 2
+            expect(drawn >= min_expected_prims,
+                "bars truncated for ${m.name()} (${sp}s): drawn=$drawn expected>=$min_expected_prims (q0=${cov.q0} q1=${cov.q1} q2=${cov.q2} q3=${cov.q3} range=[${cov.min_nx}..${cov.max_nx}])")
+            expect(cov.min_nx <= 0.05,
+                "bars do not start at left edge for ${m.name()} (${sp}s): min_nx=${cov.min_nx}")
+            expect(cov.max_nx >= 0.95,
+                "bars cut off before right edge for ${m.name()} (${sp}s): max_nx=${cov.max_nx}")
+            expect(cov.q0 > 0 && cov.q1 > 0 && cov.q2 > 0 && cov.q3 > 0,
+                "missing bar quartile for ${m.name()} (${sp}s): q=[${cov.q0},${cov.q1},${cov.q2},${cov.q3}]")
+            expect(cov.out_of_bounds == 0,
+                "bars out of bounds for ${m.name()} (${sp}s): oob=${cov.out_of_bounds}")
+
+            // Also verify all 4 tile sparklines span full width!
+            let sparks = find_rects_by_size(scene, 74.0, 15.0)
+            expect(sparks.len() == 4, "expected 4 tile sparklines")
+            for si in 0..4 {
+                let scov = measure_plot_coverage(fb, sparks[si], 1.0)
+                expect(scov.min_nx <= 0.05 && scov.max_nx >= 0.95,
+                    "tile sparkline $si truncated (${sp}s): range=[${scov.min_nx}..${scov.max_nx}]")
+                expect(scov.q0 > 0 && scov.q1 > 0 && scov.q2 > 0 && scov.q3 > 0,
+                    "tile sparkline $si missing quartile (${sp}s): q=[${scov.q0},${scov.q1},${scov.q2},${scov.q3}]")
+            }
+        }
+    }
+}
+
+test "GPU validation: line chart area fill and strokes span full width at 1m (60s) and 5m (300s)" {
+    for sp in [60i32, 300] {
+        let count: u64 = sp.to_u64()
+        for m in lilt_core.ALL_METRICS {
+            let state = make_1hz_state(count, sp, m, false, false)
+            let (scene, fb, findings) = render_and_audit(state)
+            assert_no_critical_lint_findings(findings, "line span=$sp metric=${m.name()}")
+
+            let axis_w: f32 = if m.is_percent() { 36.0 } else { 68.0 }
+            let chart_w: f32 = 390.0 - axis_w
+            let mains = find_rects_by_size(scene, chart_w, 112.0)
+            assert mains.len() == 1
+
+            let cov = measure_plot_coverage(fb, mains[0], 7.0)
+            // Expect at least (count - 1) Bezier strokes and 8 * (count - 1) area fill tris
+            expect(cov.strokes >= count - 1,
+                "line strokes truncated for ${m.name()} (${sp}s): strokes=${cov.strokes} expected>=${count - 1}")
+            expect(cov.tris >= (count - 1) * 8,
+                "line area tris truncated for ${m.name()} (${sp}s): tris=${cov.tris} expected>=${(count - 1) * 8}")
+            expect(cov.min_nx <= 0.05 && cov.max_nx >= 0.95,
+                "line chart incomplete X span for ${m.name()} (${sp}s): range=[${cov.min_nx}..${cov.max_nx}]")
+            expect(cov.q0 > 0 && cov.q1 > 0 && cov.q2 > 0 && cov.q3 > 0,
+                "line chart missing quartile for ${m.name()} (${sp}s): q=[${cov.q0},${cov.q1},${cov.q2},${cov.q3}]")
+
+            let sparks = find_rects_by_size(scene, 74.0, 15.0)
+            assert sparks.len() == 4
+            for si in 0..4 {
+                let scov = measure_plot_coverage(fb, sparks[si], 1.0)
+                expect(scov.strokes >= count - 1,
+                    "sparkline $si strokes truncated (${sp}s): strokes=${scov.strokes}")
+                expect(scov.tris >= (count - 1) * 8,
+                    "sparkline $si area tris truncated (${sp}s): tris=${scov.tris}")
+            }
+        }
+    }
+}
+
+test "GPU validation: rewind, overlays, and startup ramp (1..12 samples) pass lint and bounds" {
+    for n in [1u64, 2, 4, 8, 12] {
+        for bars in [false, true] {
+            let state = make_1hz_state(n, 60, .Cpu, bars, true)
+            let (_, _, findings) = render_and_audit(state)
+            assert_no_critical_lint_findings(findings, "startup n=$n bars=$bars")
+        }
+    }
+
+    // Rewind at start, peak, and end across both Line and Stacked Bars
+    for bars in [false, true] {
+        for idx in [0i64, 29, 59] {
+            let state = make_1hz_state(60, 60, .Cpu, bars, false)
+            state.history.inspect(idx)
+            let (_, _, findings) = render_and_audit(state)
+            assert_no_critical_lint_findings(findings, "rewind idx=$idx bars=$bars")
+        }
+    }
+
+    // Hardware scopes + overlays
+    let st_ov = make_1hz_state(60, 60, .Disk, true, false)
+    st_ov.show_devices = true
+    st_ov.settings_open = true
+    st_ov.message = .Some("Test alert message")
+    let (_, _, f_ov) = render_and_audit(st_ov)
+    assert_no_critical_lint_findings(f_ov, "overlays+devices")
+}
+
+test "GPU validation: zero layout lint findings and slab node capacity headroom" {
+    for bars in [false, true] {
+        for sp in [60i32, 300] {
+            for m in lilt_core.ALL_METRICS {
+                let state = make_1hz_state(sp.to_u64(), sp, m, bars, false)
+                let (scene, _, findings) = render_and_audit(state)
+                let nodes = scene.slab.v.decl.len()
+                expect(nodes < 480, "slab nodes ($nodes) too close to 512 capacity (bars=$bars sp=$sp m=${m.name()})")
+                for i in 0..findings.len() {
+                    let f = findings[i]
+                    expect(
+                        false,
+                        "unexpected layout lint finding (bars=$bars sp=$sp m=${m.name()}): rule=${f.rule} detail=${f.detail} rect=[${f.rect.x},${f.rect.y},${f.rect.w},${f.rect.h}]",
+                    )
+                }
+            }
+        }
+    }
+}
+
+test "GPU validation: interactive timeline scrubbing covers all bars across 1m (60s) and 5m (300s)" {
+    for sp in [60u64, 300] {
+        let dates: Vec<f64> = Vec.with_capacity(sp)
+        for i in 0..sp { dates.push(i.to_f64()) }
+        let tl_bars = lilt_core.Timeline.build(dates, true)
+        assert tl_bars.bar_edges.len() == sp + 1
+        // Full horizontal span: left edge at 0.0, right edge at 1.0
+        expect(tl_bars.bar_edges[0] <= 0.001, "bar_edges[0] not at left edge: ${tl_bars.bar_edges[0]}")
+        expect(tl_bars.bar_edges[sp] >= 0.999, "bar_edges[n] not at right edge: ${tl_bars.bar_edges[sp]}")
+        // Scrubbing from left to right selects monotonically 0..sp-1
+        let w = 340.0
+        let first_pick = tl_bars.selection(0.5, w, .None)
+        let mid_pick = tl_bars.selection(w * 0.5, w, .None)
+        let last_pick = tl_bars.selection(w - 0.5, w, .None)
+        assert first_pick == 0
+        assert mid_pick >= sp / 2 - 1 && mid_pick <= sp / 2 + 1
+        assert last_pick == sp - 1
+    }
 }

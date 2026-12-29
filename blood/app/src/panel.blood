@@ -63,6 +63,28 @@ priv fn coverage_text(s: AppState, hw: bool) -> str {
     }
 }
 
+priv fn truncate_name(s: str, max_chars: u64) -> str {
+    let count: u64 = 0
+    let cut_byte: u64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        if dec.len == 0 { break }
+        if count + 1 == max_chars {
+            cut_byte = i
+        }
+        count += 1
+        i += dec.len
+        if count > max_chars {
+            let out = s[0..cut_byte].clone()
+            out.push("…")
+            return out
+        }
+    }
+    s.clone()
+}
+
 priv fn draw_divider(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { bg: .Some(white_ink().with_alpha(0.10)) })
     v.rect(key, ui.Box { style: st, w: .Fill, h: ui.Sizing.fixed(1.0) })
@@ -311,9 +333,7 @@ priv fn draw_tile(
             font: font_mono(17.0, .Left),
         })
         v.text("tl_val", metric.format(cur_val), val_st)
-        v.canvas_static("tl_spark", ui.Size { w: 74.0, h: 15.0 }) { mut c =>
-            paint_trace(mut c, 74.0, 15.0, timeline, vals, spark_color, limit, .None, true, layers_opt)
-        }
+        draw_trace(mut v, "tl_spark", 74.0, 15.0, timeline, vals, spark_color, limit, .None, true, layers_opt)
     }
 }
 
@@ -439,7 +459,7 @@ priv fn draw_chart(
                         hover_bg: .Some(white_ink().with_alpha(0.12)),
                         radius: 5.0,
                         color: .Some(white_ink()),
-                        font: font_pt(11.5, ui.FACE_MEDIUM),
+                        font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM, explicit_face: true, align: .Center },
                     })
                     let lbl = if sp == 60 { "1m" } else { "5m" }
                     v.button_box("sp_$lbl", lbl, ui.Sizing.fixed(36.0), ui.Sizing.fixed(21.0), sb_st, .SetSpan(sp))
@@ -509,9 +529,7 @@ priv fn draw_chart(
                         .None
                     }
                 }
-                v.canvas_static("main_trace", ui.Size { w: chart_w, h: 112.0 }) { mut c =>
-                    paint_trace(mut c, chart_w, 112.0, timeline, vals, shade, limit, selected_offset, false, layers_opt)
-                }
+                draw_trace(mut v, "main_trace", chart_w, 112.0, timeline, vals, shade, limit, selected_offset, false, layers_opt)
                 if peak_val.is_none() {
                     let empty_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(12.0, ui.FACE_MEDIUM) })
                     v.row("ch_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -588,7 +606,7 @@ priv fn draw_ranking(s: AppState, shade: ui.Color, hw: bool, mut v: ui.View<Msg>
                             hover_bg: .Some(white_ink().with_alpha(0.08)),
                             radius: 5.0,
                             color: .Some(if active { shade } else { muted_ink() }),
-                            font: font_pt(11.0, ui.FACE_SEMIBOLD),
+                            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true, align: .Center },
                         })
                         let lbl = if physical {
                             if m is .Network { "Interfaces" } else { "Devices" }
@@ -700,7 +718,12 @@ priv fn draw_ranking(s: AppState, shade: ui.Color, hw: bool, mut v: ui.View<Msg>
                                     0u8,
                                     ui.IconTint.Color { color: muted_ink() },
                                 )
-                                v.text("nm", r.name, name_st)
+                                let max_ch: u64 = if m.is_percent() {
+                                    if is_hovered { 20 } else { 25 }
+                                } else {
+                                    if is_hovered { 16 } else { 21 }
+                                }
+                                v.text("nm", truncate_name(r.name, max_ch), name_st)
                                 if is_hovered {
                                     if pid_opt is .Some(pid) {
                                         v.text("pid", "$pid", pid_st)
@@ -738,8 +761,8 @@ priv fn draw_ranking(s: AppState, shade: ui.Color, hw: bool, mut v: ui.View<Msg>
 }
 
 priv fn draw_footer(s: AppState, hw: bool, mut v: ui.View<Msg>) {
-    let ft_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(11.0, ui.FACE_MEDIUM) })
-    v.row("footer", ui.Box { w: .Fill, h: ui.Sizing.fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
+    let ft_st = v.style(ui.Style { color: .Some(muted_ink()), font: font_pt(10.5, ui.FACE_MEDIUM) })
+    v.row("footer", ui.Box { w: .Fill, h: ui.Sizing.fixed(22.0), gap: 4.0, align: .Center }) { mut v =>
         if s.history.selected() is .Some(fr) {
             if fr.system.disk_size > 0 {
                 v.system_symbol("fd_ico", "internaldrive", 13.0, 11.0, 0u8, ui.IconTint.Color { color: muted_ink() })
@@ -752,7 +775,7 @@ priv fn draw_footer(s: AppState, hw: bool, mut v: ui.View<Msg>) {
         let am_st = v.style(ui.Style {
             hover_bg: .Some(white_ink().with_alpha(0.09)),
             radius: 6.0,
-            pad: ui.Insets { left: 6.0, top: 3.0, right: 6.0, bottom: 3.0 },
+            pad: ui.Insets { left: 4.0, top: 3.0, right: 4.0, bottom: 3.0 },
         })
         v.row("am_btn", ui.Box { style: am_st, w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
             v.on_click(.OpenActivityMonitor)
