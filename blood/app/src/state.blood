@@ -262,8 +262,9 @@ pub fn AppState.make_preview_state() -> AppState {
         previous: .None,
         last_sample_date: 1766412060.0,
         tick_s: 1.0 / 24_000_000.0,
-        processor_count: 18,
-        tz_offset_s: 0,
+        processor_count: 8,
+        tz_offset_s: -18000,
         panel_open: true,
+        pinned: true,
     }
 }

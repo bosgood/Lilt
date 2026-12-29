@@ -263,10 +263,15 @@ pub fn main() -> u8 {
             let show_on_launch = false
             let bench_ui = false
             let validate_gpu = false
-            for a in args {
+            let preview_mode: Option<str> = .None
+            for i in 0..args.len() {
+                let a = args[i]
                 if a == "--show" { show_on_launch = true }
                 if a == "--bench-ui" { bench_ui = true }
                 if a == "--validate-gpu" { validate_gpu = true }
+                if a == "--preview" && i + 1 < args.len() {
+                    preview_mode = .Some(args[i + 1].clone())
+                }
             }
             if validate_gpu {
                 return run_validate_gpu()
@@ -294,24 +299,43 @@ pub fn main() -> u8 {
                     let login_on = MacShell.login_item_enabled() != 0
                     let tz = compute_tz_offset_s()
 
-                    let state = AppState {
-                        history: lilt_core.History.new(),
-                        collector: lilt_core.Collector.new(),
-                        previous: .None,
-                        last_sample_date: -1.0e12,
-                        tick_s: lilt_core.Probe.seconds_per_tick(),
-                        processor_count: lilt_core.Probe.processor_count(),
-                        tz_offset_s: tz,
-                        bars,
-                        menu_metric: menu_m,
-                        login_enabled: login_on,
-                        panel_open: show_on_launch,
-                        status_fd,
+                    let is_preview = preview_mode.is_some()
+                    let state = if preview_mode is .Some(pm) {
+                        let st = AppState.make_preview_state()
+                        st.status_fd = status_fd
+                        if pm == "rewind" {
+                            st.bars = false
+                            st.history.inspect(12)
+                        } else if pm == "bars" {
+                            st.bars = true
+                            st.history.inspect(12)
+                        } else {
+                            st.bars = false
+                        }
+                        move st
+                    } else {
+                        let st = AppState {
+                            history: lilt_core.History.new(),
+                            collector: lilt_core.Collector.new(),
+                            previous: .None,
+                            last_sample_date: -1.0e12,
+                            tick_s: lilt_core.Probe.seconds_per_tick(),
+                            processor_count: lilt_core.Probe.processor_count(),
+                            tz_offset_s: tz,
+                            bars,
+                            menu_metric: menu_m,
+                            login_enabled: login_on,
+                            panel_open: show_on_launch,
+                            status_fd,
+                        }
+                        move st
                     }
                     state.sync_status_bar()
-                    state.sample_once()
+                    if !is_preview {
+                        state.sample_once()
+                    }
                     let anchored = state.refresh_anchor()
-                    if show_on_launch && !anchored {
+                    if (show_on_launch || is_preview) && !anchored {
                         state.reanchor_ns = .Some(ui.WindowHost.now_ns() + 120_000_000)
                     }
 
@@ -336,7 +360,9 @@ pub fn main() -> u8 {
                             sh.window_with(PanelWin.Main, "Lilt", spec)
                             sh.on_close(Msg.PanelClosed)
                             sh.on_quit(Msg.Quit)
-                            sh.every("sample", std.time.seconds(1), Msg.SampleTick)
+                            if !is_preview {
+                                sh.every("sample", std.time.seconds(1), Msg.SampleTick)
+                            }
                             if st.reanchor_ns is .Some(deadline) {
                                 sh.at("reanchor", deadline, Msg.Reanchor)
                             }
