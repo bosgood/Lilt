@@ -1,0 +1,293 @@
+namespace lilt_app
+
+pub fn make_1hz_state(
+    count: u64,
+    span: i32,
+    metric: lilt_core.Metric,
+    bars: bool,
+    startup_first_none: bool,
+) -> AppState {
+    let gib: u64 = 1024 * 1024 * 1024
+    let h = lilt_core.History.new()
+    let app_names: [str; 5] = [
+        "Google Chrome Helper (Aperitif)",
+        "Safari",
+        "Finder",
+        "Music",
+        "WindowServer",
+    ]
+    let cpu_mults: [f64; 5] = [3.8, 1.2, 0.43, 0.15, 0.1]
+    let mem_mibs: [f64; 5] = [1820.0, 763.0, 120.0, 312.0, 240.0]
+
+    for i in 0..count {
+        let wave = 22.0 + ((i * 7) % 45).to_f64()
+        let sys = lilt_core.SystemStats {
+            total: 16 * gib,
+            used: (9 + (i % 5)) * gib,
+            wired: 3 * gib,
+            compressed: 2 * gib,
+            free_disk: 120_000_000_000,
+            disk_size: 500_000_000_000,
+            battery: 82,
+        }
+        let t = i.to_f64()
+        let sample = lilt_core.Reading.empty(t, sys)
+        sample.visible = 640
+        let f = lilt_core.Frame.compute(sample, .None, 1766412000.0 + t, 0.01)
+        f.coverage = "420 of 640 processes visible"
+        if !(startup_first_none && i == 0) {
+            f.values[0] = .Some(wave)
+            f.kernel_share = .Some(wave * 0.30)
+            let disk_tot = 400_000.0 + wave * 12_000.0
+            let net_tot = 250_000.0 + wave * 9_000.0
+            f.values[2] = .Some(disk_tot)
+            f.values[3] = .Some(net_tot)
+            f.pairs[2] = .Some((disk_tot * 0.6, disk_tot * 0.4))
+            f.pairs[3] = .Some((net_tot * 0.7, net_tot * 0.3))
+            f.device_pair = .Some((disk_tot * 0.55, disk_tot * 0.45))
+        }
+        f.cpu_leaders = Vec.with_capacity(5)
+        for j in 0..5 {
+            f.cpu_leaders.push(lilt_core.Row {
+                name: app_names[j].clone(),
+                id: .Some(lilt_core.Identity { pid: (4231 + j).to_i32(), birth: 0 }),
+                cpu: .Some(wave * cpu_mults[j]),
+                memory: mem_mibs[j] * 1048576.0,
+                rates: .None,
+            })
+        }
+        h.append(move f)
+    }
+
+    AppState {
+        history: move h,
+        collector: lilt_core.Collector.new(),
+        previous: .None,
+        last_sample_date: 1766412000.0 + count.to_f64(),
+        tick_s: 1.0 / 24_000_000.0,
+        processor_count: 18,
+        tz_offset_s: 0,
+        metric,
+        span,
+        bars,
+        panel_open: true,
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct DumpRect {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+@derive(Copy, std.Json)
+priv struct DumpQuad {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    r: f64
+    g: f64
+    b: f64
+    a: f64
+    radius: f64
+    bw: f64
+}
+
+@derive(Copy, std.Json)
+priv struct DumpTri {
+    ax: f64
+    ay: f64
+    bx: f64
+    by: f64
+    cx: f64
+    cy: f64
+    r: f64
+    g: f64
+    b: f64
+    a: f64
+}
+
+@derive(Copy, std.Json)
+priv struct DumpStroke {
+    x0: f64
+    y0: f64
+    cx: f64
+    cy: f64
+    x2: f64
+    y2: f64
+    hw: f64
+    r: f64
+    g: f64
+    b: f64
+    a: f64
+}
+
+@derive(std.Json)
+priv struct DumpScenario {
+    name: str
+    width: f64
+    height: f64
+    bars: bool
+    span: i32
+    metric: str
+    slab_nodes: u64
+    lint_findings: Vec<str>
+    main_chart: DumpRect
+    sparklines: Vec<DumpRect>
+    quads: Vec<DumpQuad>
+    tris: Vec<DumpTri>
+    strokes: Vec<DumpStroke>
+}
+
+@derive(std.Json)
+priv struct DumpSuite {
+    scenarios: Vec<DumpScenario>
+}
+
+priv fn find_unique_rects(scene: ui.Scene<Msg>, target_w: f32, target_h: f32) -> Vec<DumpRect> {
+    let out: Vec<DumpRect> = []
+    for i in 0..scene.slab.shown.presented.len() {
+        let r = scene.slab.shown.presented[i]
+        if std.f64.abs((r.w - target_w).to_f64()) < 0.5 && std.f64.abs((r.h - target_h).to_f64()) < 0.5 {
+            let dup = false
+            for j in 0..out.len() {
+                if std.f64.abs(out[j].x - r.x.to_f64()) < 0.5 && std.f64.abs(out[j].y - r.y.to_f64()) < 0.5 {
+                    dup = true
+                    break
+                }
+            }
+            if !dup {
+                out.push(DumpRect { x: r.x.to_f64(), y: r.y.to_f64(), w: r.w.to_f64(), h: r.h.to_f64() })
+            }
+        }
+    }
+    out
+}
+
+priv fn dump_scenario(name: str, state: AppState) -> DumpScenario {
+    let shell = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512u64, 422.0, 616.0)
+    let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+        draw_panel(st, mut v)
+    }
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut fb)
+    let findings = ui.lint_layout_frame(scene, fb, ui.LayoutLintConfig {})
+
+    let lint_strs: Vec<str> = Vec.with_capacity(findings.len())
+    for i in 0..findings.len() {
+        let f = findings[i]
+        lint_strs.push("${f.rule}: ${f.detail}")
+    }
+
+    let axis_w: f32 = if state.metric.is_percent() { 36.0 } else { 68.0 }
+    let chart_w: f32 = 390.0 - axis_w
+    let mains = find_unique_rects(scene, chart_w, 112.0)
+    let main_chart = if mains.len() > 0 { mains[0] } else { DumpRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let sparklines = find_unique_rects(scene, 74.0, 15.0)
+
+    let quads: Vec<DumpQuad> = Vec.with_capacity(fb.quads.len())
+    for i in 0..fb.quads.len() {
+        let q = fb.quads[i]
+        let r = std.simd.f32x4.to_array(q.rect)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let rad = std.simd.f16x4.to_array(q.radii)
+        let brd = std.simd.f16x4.to_array(q.border)
+        quads.push(DumpQuad {
+            x: r[0].to_f64(),
+            y: r[1].to_f64(),
+            w: r[2].to_f64(),
+            h: r[3].to_f64(),
+            r: std.f16.to_f32(f[0]).to_f64(),
+            g: std.f16.to_f32(f[1]).to_f64(),
+            b: std.f16.to_f32(f[2]).to_f64(),
+            a: std.f16.to_f32(f[3]).to_f64(),
+            radius: std.f16.to_f32(rad[0]).to_f64(),
+            bw: std.f16.to_f32(brd[0]).to_f64(),
+        })
+    }
+
+    let tris: Vec<DumpTri> = Vec.with_capacity(fb.tris.len())
+    for i in 0..fb.tris.len() {
+        let t = fb.tris[i]
+        let a = std.simd.f32x2.to_array(t.a)
+        let b = std.simd.f32x2.to_array(t.b)
+        let c = std.simd.f32x2.to_array(t.c)
+        let ia = std.simd.f16x4.to_array(t.ink_a)
+        tris.push(DumpTri {
+            ax: a[0].to_f64(),
+            ay: a[1].to_f64(),
+            bx: b[0].to_f64(),
+            by: b[1].to_f64(),
+            cx: c[0].to_f64(),
+            cy: c[1].to_f64(),
+            r: std.f16.to_f32(ia[0]).to_f64(),
+            g: std.f16.to_f32(ia[1]).to_f64(),
+            b: std.f16.to_f32(ia[2]).to_f64(),
+            a: std.f16.to_f32(ia[3]).to_f64(),
+        })
+    }
+
+    let strokes: Vec<DumpStroke> = Vec.with_capacity(fb.strokes.len())
+    for i in 0..fb.strokes.len() {
+        let s = fb.strokes[i]
+        let ctrl = std.simd.f32x4.to_array(s.ctrl)
+        let endw = std.simd.f32x4.to_array(s.end_w)
+        let ink = std.simd.f16x4.to_array(s.ink)
+        strokes.push(DumpStroke {
+            x0: ctrl[0].to_f64(),
+            y0: ctrl[1].to_f64(),
+            cx: ctrl[2].to_f64(),
+            cy: ctrl[3].to_f64(),
+            x2: endw[0].to_f64(),
+            y2: endw[1].to_f64(),
+            hw: endw[2].to_f64(),
+            r: std.f16.to_f32(ink[0]).to_f64(),
+            g: std.f16.to_f32(ink[1]).to_f64(),
+            b: std.f16.to_f32(ink[2]).to_f64(),
+            a: std.f16.to_f32(ink[3]).to_f64(),
+        })
+    }
+
+    DumpScenario {
+        name: name.clone(),
+        width: 422.0,
+        height: 616.0,
+        bars: state.bars,
+        span: state.span,
+        metric: state.metric.name(),
+        slab_nodes: scene.slab.v.decl.len(),
+        lint_findings: move lint_strs,
+        main_chart,
+        sparklines: move sparklines,
+        quads: move quads,
+        tris: move tris,
+        strokes: move strokes,
+    }
+}
+
+pub fn run_validate_gpu() -> u8 needs { std.sys.Stdio } {
+    let scenarios: Vec<DumpScenario> = []
+    scenarios.push(dump_scenario("bars_1m_cpu", make_1hz_state(60, 60, .Cpu, true, false)))
+    scenarios.push(dump_scenario("bars_1m_mem", make_1hz_state(60, 60, .Memory, true, false)))
+    scenarios.push(dump_scenario("bars_5m_cpu", make_1hz_state(300, 300, .Cpu, true, false)))
+    scenarios.push(dump_scenario("line_1m_cpu", make_1hz_state(60, 60, .Cpu, false, false)))
+    scenarios.push(dump_scenario("line_5m_cpu", make_1hz_state(300, 300, .Cpu, false, false)))
+    let rw = make_1hz_state(60, 60, .Cpu, true, false)
+    rw.history.inspect(29)
+    scenarios.push(dump_scenario("bars_1m_rewind", rw))
+
+    let suite = DumpSuite { scenarios: move scenarios }
+    try {
+        let encoded = std.json.encode(suite)
+        std.sys.Stdio.write_out(encoded)?
+        std.sys.Stdio.write_out("\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}

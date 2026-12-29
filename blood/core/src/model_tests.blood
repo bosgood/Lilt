@@ -1,0 +1,173 @@
+namespace lilt_core
+
+test "warmup and basic rates" {
+    let s = SystemStats { total: 100, used: 75, busy: 100, idle: 50 }
+    let id = Identity { pid: 7, birth: 1 }
+    let initial = Counts { first: 100, second: 5 }
+    let a = Reading.empty(10.0, s)
+    a.tasks.insert(id, TaskReading { name: "worker", cpu: 10, memory: 100, disk: initial })
+    a.links.insert("en0", initial)
+
+    let first = Frame.compute(a, .None, 10.0, 0.01)
+    assert first.values[1] == .Some(75.0)
+    assert first.values[0].is_none()
+    assert first.values[2].is_none()
+    assert first.values[3].is_none()
+
+    let s2 = SystemStats {
+        wired: 20,
+        compressed: 10,
+        kernel: 2,
+        busy: 105,
+        idle: 65,
+        ..s
+    }
+    let b = Reading.empty(12.0, s2)
+    b.tasks.insert(id, TaskReading {
+        name: "worker",
+        cpu: 110,
+        memory: 200,
+        disk: Counts { first: 1100, second: 5 },
+    })
+    b.links.insert("en0", Counts { first: 100, second: 25 })
+
+    let res = Frame.compute(b, .Some(a), 12.0, 0.01)
+    assert res.values[0] == .Some(25.0)
+    assert res.values[1] == .Some(75.0)
+    assert res.values[2] == .Some(500.0)
+    assert res.values[3] == .Some(10.0)
+    assert res.cpu_leaders.len() == 1
+    assert res.cpu_leaders[0].cpu == .Some(50.0)
+    assert res.pairs[3] == .Some((0.0, 10.0))
+    assert res.pairs[2] == .Some((500.0, 0.0))
+}
+
+test "nettop parsing, devices, layers and resets" {
+    let s = SystemStats { total: 100, used: 75, busy: 100, idle: 50 }
+    let id = Identity { pid: 7, birth: 1 }
+    let initial = Counts { first: 100, second: 5 }
+    let a = Reading.empty(10.0, s)
+    a.tasks.insert(id, TaskReading { name: "worker", cpu: 10, memory: 100, disk: initial })
+    a.links.insert("en0", initial)
+    a.traffic = parse_nettop("time,,bytes_in,bytes_out,\n09:00:00,example.7,100,500,\n")
+    a.devices.insert(5, Device { label: "disk0", counts: initial })
+
+    let s2 = SystemStats { wired: 20, compressed: 10, kernel: 2, busy: 105, idle: 65, ..s }
+    let b = Reading.empty(12.0, s2)
+    b.tasks.insert(id, TaskReading {
+        name: "worker",
+        cpu: 110,
+        memory: 200,
+        disk: Counts { first: 1100, second: 5 },
+    })
+    b.links.insert("en0", Counts { first: 100, second: 25 })
+    b.traffic = parse_nettop("09:00:02,Worker, beta.7,800,600,\nbad.data,foo,bar,\n")
+    b.devices.insert(5, Device { label: "disk0", counts: Counts { first: 300, second: 205 } })
+    b.devices.insert(6, Device { label: "disk1", counts: initial })
+
+    let io = Frame.compute(b, .Some(a), 12.0, 0.01)
+    assert io.network_tasks.len() == 1
+    assert io.network_tasks[0].rates == .Some((350.0, 50.0))
+    assert io.devices.len() == 1
+    assert io.device_total() == .Some(200.0)
+    assert io.values[2] == .Some(500.0)
+    assert io.layers(.Cpu, false) == [15.0, 10.0]
+    assert io.layers(.Memory, false) == [45.0, 20.0, 10.0]
+
+    for m in ALL_METRICS {
+        for dev in [true, false] {
+            let ls = io.layers(m, dev)
+            let sum = 0.0
+            for v in ls { sum += v }
+            assert Option.Some(sum) == io.value(m, dev)
+        }
+    }
+
+    assert format_bytes(999_600.0, false) == "1.0 MB"
+    assert format_bytes(9960.0, false) == "10 KB"
+    assert format_bytes(1024.0, true) == "1.0 KiB"
+    assert format_cores(.Some(144.0)) == "1.44"
+    assert format_cores(.Some(0.4)) == "<0.01"
+    assert format_cores(.None) == "–"
+}
+
+test "top20 tie-breaking and timeline geometry" {
+    let s = SystemStats { total: 100, used: 75 }
+    let initial = Counts { first: 100, second: 5 }
+    let many = Reading.empty(10.0, s)
+    for pid in 1..=500 {
+        let p = pid.to_i32()
+        many.tasks.insert(
+            Identity { pid: p, birth: 1 },
+            TaskReading {
+                name: "app-${pid % 5}",
+                cpu: 1,
+                memory: pid % 7,
+                disk: initial,
+            },
+        )
+    }
+    let f = Frame.compute(many, .None, 10.0, 0.01)
+    assert f.mem_leaders.len() == 20
+    // Highest memory is pid % 7 == 6, smallest name is pid % 5 == 0 -> pid == 20, 55, 90, ...
+    assert f.mem_leaders[0].id == .Some(Identity { pid: 20, birth: 1 })
+    assert f.mem_leaders[1].id == .Some(Identity { pid: 55, birth: 1 })
+
+    let mixed = Timeline.build([0.0, 6.0, 12.0, 15.0, 18.0], false)
+    assert mixed.selection(60.0, 180.0, .None) == 1
+    assert mixed.selection(149.0, 180.0, .Some(2)) == 3
+
+    let bar_layout = Timeline.build(
+        [0.0, 9.0, 18.0, 27.0, 33.0, 39.0, 45.0, 48.0, 51.0, 54.0, 57.0, 60.0],
+        true,
+    )
+    let last_end = 0.0
+    for i in 0..12 {
+        let b = bar_layout.bar(i, 342.0, false)
+        assert b.1 > 0.0 && b.0 >= last_end && b.0 + b.1 <= 342.0
+        assert bar_layout.selection(b.0 + b.1 * 0.5, 342.0, .Some(1)) == i
+        last_end = b.0 + b.1
+    }
+    assert 342.0 - last_end < 1.0
+}
+
+test "history and cadence" {
+    let s = SystemStats { total: 100, used: 75, busy: 100, idle: 50 }
+    let a = Reading.empty(10.0, s)
+    let h = History.new()
+    h.inspect(7)
+    assert h.selected().is_none()
+    for i in 0..=250 {
+        h.append(Frame.compute(a, .None, (i * 2).to_f64(), 0.01))
+        if i == 5 { h.inspect(1) }
+    }
+    assert h.frames.len() == 151
+    assert h.selected() is .Some(sel) && sel.date == 2.0
+    h.resume()
+    assert h.selected() is .Some(sel2) && sel2.date == 500.0
+    h.append(Frame.compute(a, .None, 499.0, 0.01))
+    assert h.frames.len() == 1
+
+    let first = Frame.compute(a, .None, 10.0, 0.01)
+    let s2 = SystemStats { busy: 105, idle: 65, ..s }
+    let b = Reading.empty(19.0, s2)
+    let quiet = Frame.compute(b, .Some(a), 19.0, 0.01)
+    let cad = Cadence.new()
+    assert cad.delay(first, false) == 3
+    assert cad.delay(quiet, false) == 6
+    assert cad.delay(quiet, false) == 9
+    assert cad.delay(quiet, true) == 3
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_zero_alloc_format() {
+    let a = format_bytes(999_600.0, false)
+    let b = format_bytes(1024.0, true)
+    let c = format_cores(.Some(144.0))
+    let d = format_percent(42.3)
+    assert a == "1.0 MB" && b == "1.0 KiB" && c == "1.44" && d == "42%"
+}
+
+test "zero-allocation SSO formatting budget" {
+    check_zero_alloc_format()
+}

@@ -1,0 +1,206 @@
+{
+  "bench_process_phys_footprint_bytes": 10043920,
+  "build_and_size": {
+    "app_binary_bytes": 2066288,
+    "app_bundle_bytes": 3088384,
+    "clean_build_s": 6.97,
+    "core_binary_bytes": 640248,
+    "incremental_build_s": 1.698,
+    "unit_test_s": 1.7298
+  },
+  "environment": {
+    "arch": "arm64",
+    "cores": 18,
+    "cpu": "Apple M5 Pro",
+    "macos_version": "27.2.1",
+    "ram_bytes": 68719476736,
+    "toolchain": "blood 0.0.26 (#26b18274, store vintage #33f2e756)"
+  },
+  "implementation": "blood",
+  "live_breakdown": {
+    "frame_on_live_reading": {
+      "allocs_per_iter": 130.0,
+      "checksum": "10920648883613894244",
+      "iterations": 100,
+      "mean_us": 22.702060000000003,
+      "min_us": 21.708,
+      "p50_us": 22.542,
+      "p95_us": 23.458,
+      "p99_us": 25.5,
+      "stddev_us": 0.6652584797268537
+    },
+    "observed_counts": {
+      "devices": 0,
+      "links": 7,
+      "nettop_processes": 0,
+      "tasks_collected": 919,
+      "tasks_visible": 1262
+    },
+    "probe_deviceStats": {
+      "allocs_per_iter": 0.0,
+      "checksum": "0",
+      "iterations": 50,
+      "mean_us": 9.55582,
+      "min_us": 7.541,
+      "p50_us": 8.0,
+      "p95_us": 11.959,
+      "p99_us": 19.375,
+      "stddev_us": 5.378433364534202
+    },
+    "probe_linkStats": {
+      "allocs_per_iter": 0.0,
+      "checksum": "385",
+      "iterations": 50,
+      "mean_us": 713.0258800000001,
+      "min_us": 661.959,
+      "p50_us": 693.375,
+      "p95_us": 755.458,
+      "p99_us": 939.0,
+      "stddev_us": 59.964121525050466
+    },
+    "probe_systemStats": {
+      "allocs_per_iter": 0.0,
+      "checksum": "2636421624605",
+      "iterations": 50,
+      "mean_us": 51.041619999999995,
+      "min_us": 35.791,
+      "p50_us": 48.041,
+      "p95_us": 69.375,
+      "p99_us": 71.625,
+      "stddev_us": 8.931836365084903
+    },
+    "probe_taskStats": {
+      "allocs_per_iter": 0.0,
+      "checksum": "36285014",
+      "iterations": 30,
+      "mean_us": 2523.177766666667,
+      "min_us": 1939.75,
+      "p50_us": 2473.917,
+      "p95_us": 3043.5,
+      "p99_us": 3160.0,
+      "stddev_us": 363.35491725154174
+    },
+    "reading_collect_total": {
+      "allocs_per_iter": 273.96,
+      "checksum": "5113048640",
+      "iterations": 25,
+      "mean_us": 3496.46832,
+      "min_us": 2905.209,
+      "p50_us": 3445.125,
+      "p95_us": 4031.709,
+      "p99_us": 4434.375,
+      "stddev_us": 510.6531064031075
+    },
+    "traffic_nettop_snapshot": {
+      "allocs_per_iter": 10.0,
+      "checksum": "0",
+      "iterations": 5,
+      "mean_us": 6796.1918000000005,
+      "min_us": 6104.458,
+      "p50_us": 6895.917,
+      "p95_us": 6941.375,
+      "p99_us": 6941.375,
+      "stddev_us": 580.8476115821603
+    }
+  },
+  "microbenchmarks": {
+    "format_units_10k": {
+      "allocs_per_iter": 0.0,
+      "checksum": "10123440",
+      "iterations": 50,
+      "mean_us": 342.7958200000001,
+      "min_us": 332.208,
+      "p50_us": 340.833,
+      "p95_us": 364.625,
+      "p99_us": 365.333,
+      "stddev_us": 8.93029242999949
+    },
+    "frame_2000_tasks": {
+      "allocs_per_iter": 7.0,
+      "checksum": "7162235186357319018",
+      "iterations": 100,
+      "mean_us": 42.14333000000001,
+      "min_us": 41.458,
+      "p50_us": 42.041,
+      "p95_us": 42.958,
+      "p99_us": 43.709,
+      "stddev_us": 0.44920209968747526
+    },
+    "frame_500_tasks": {
+      "allocs_per_iter": 7.0,
+      "checksum": "2312989806659767776",
+      "iterations": 200,
+      "mean_us": 18.961869999999994,
+      "min_us": 18.208,
+      "p50_us": 18.917,
+      "p95_us": 19.25,
+      "p99_us": 19.917,
+      "stddev_us": 0.2267931851802896
+    },
+    "history_200_appends": {
+      "allocs_per_iter": 1970.0,
+      "checksum": "11550",
+      "iterations": 100,
+      "mean_us": 149.93959000000004,
+      "min_us": 145.958,
+      "p50_us": 148.834,
+      "p95_us": 155.792,
+      "p99_us": 165.291,
+      "stddev_us": 3.700610610535521
+    },
+    "timeline_100_bars_and_hit": {
+      "allocs_per_iter": 4.0,
+      "checksum": "1151265500",
+      "iterations": 500,
+      "mean_us": 7.81172400000001,
+      "min_us": 7.666,
+      "p50_us": 7.75,
+      "p95_us": 8.0,
+      "p99_us": 8.459,
+      "stddev_us": 0.6057712087402958
+    },
+    "traffic_parse_500": {
+      "allocs_per_iter": 18.0,
+      "checksum": "3308972842560",
+      "iterations": 200,
+      "mean_us": 23.306445000000007,
+      "min_us": 22.667,
+      "p50_us": 22.833,
+      "p95_us": 24.042,
+      "p99_us": 27.875,
+      "stddev_us": 2.933114095712497
+    }
+  },
+  "parity": {
+    "details": [],
+    "failed": 0,
+    "passed": 25,
+    "synthetic_500_cpu": 25.0,
+    "synthetic_500_digest": "9569280973679766600",
+    "synthetic_500_disk": 17581397.333333336,
+    "synthetic_500_mem": 65.625,
+    "synthetic_500_net": 1540000.0,
+    "synthetic_500_top_cpu_pid": 542,
+    "synthetic_500_top_mem_pid": 528
+  },
+  "ui_benchmarks": {
+    "ui_frame_live_line": {
+      "allocs_per_frame": 11.0,
+      "iterations": 100,
+      "mean_us": 57.93997999999997,
+      "p50_us": 57.166,
+      "p95_us": 62.167,
+      "p99_us": 66.875,
+      "phys_footprint_bytes": 7668240
+    },
+    "ui_frame_stacked_bars": {
+      "allocs_per_frame": 174.0,
+      "iterations": 100,
+      "mean_us": 48.56713999999998,
+      "p50_us": 48.458,
+      "p95_us": 49.875,
+      "p99_us": 50.792,
+      "phys_footprint_bytes": 8028688
+    }
+  }
+}

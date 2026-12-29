@@ -1,0 +1,348 @@
+namespace lilt_app
+
+pub fn mint_ink() -> ui.Color { ui.Color.srgb(94, 234, 181, 1.0) }
+pub fn amber_ink() -> ui.Color { ui.Color.srgb(255, 180, 84, 1.0) }
+pub fn muted_ink() -> ui.Color { ui.Color.srgb(173, 186, 204, 1.0) }
+pub fn mem_ink() -> ui.Color { ui.Color.srgb(189, 161, 255, 1.0) }
+pub fn disk_ink() -> ui.Color { ui.Color.srgb(255, 186, 115, 1.0) }
+pub fn net_ink() -> ui.Color { ui.Color.srgb(99, 199, 255, 1.0) }
+pub fn panel_bg() -> ui.Color { ui.Color.srgb(14, 17, 22, 0.94) }
+pub fn white_ink() -> ui.Color { ui.Color.srgb(255, 255, 255, 1.0) }
+
+pub fn metric_ink(m: lilt_core.Metric) -> ui.Color {
+    match m {
+        lilt_core.Metric.Cpu => mint_ink(),
+        lilt_core.Metric.Memory => mem_ink(),
+        lilt_core.Metric.Disk => disk_ink(),
+        lilt_core.Metric.Network => net_ink(),
+    }
+}
+
+pub fn layer_color(accent: ui.Color, idx: u64) -> ui.Color {
+    match idx {
+        0 => accent,
+        1 => net_ink(),
+        _ => mem_ink(),
+    }
+}
+
+@derive(Copy)
+priv struct BezierSeg {
+    p0: ui.canvas.Pt
+    c1: ui.canvas.Pt
+    c2: ui.canvas.Pt
+    p3: ui.canvas.Pt
+}
+
+priv fn push_vgrad_quad(
+    mut out: Vec<ui.engine.TriInst>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    bottom_y: f32,
+    top_ink: ui.Color,
+    bot_ink: ui.Color,
+) {
+    out.push(ui.engine.tri_inst(
+        x0, y0, x1, y1, x1, bottom_y,
+        top_ink, top_ink, bot_ink,
+        1.0, ui.engine.NO_CLIP, 0u32,
+    ))
+    out.push(ui.engine.tri_inst(
+        x0, y0, x1, bottom_y, x0, bottom_y,
+        top_ink, bot_ink, bot_ink,
+        1.0, ui.engine.NO_CLIP, 0u32,
+    ))
+}
+
+priv fn paint_grid_lines(mut v: ui.View<Msg>, margin: f32, w: f32, h: f32) {
+    let grid_ink = white_ink().with_alpha(0.10)
+    for gi in [0.0f32, 0.5, 1.0] {
+        let gy = margin + h * gi - 0.35
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect { x: margin, y: gy, w, h: 0.7 },
+            fill: grid_ink,
+        })
+    }
+}
+
+pub fn paint_logo(mut c: ui.canvas.Ctx) {
+    // 5-bar rotated Lilt brand mark matching Panel.swift header
+    let heights: [f32; 5] = [7.0, 15.0, 23.0, 14.0, 6.0]
+    let cx: f32 = 13.0
+    let cy: f32 = 13.0
+    let rad = 13.0 * std.f64.PI / 180.0
+    let cos_a = std.f64.cos(rad).to_f32()
+    let sin_a = std.f64.sin(rad).to_f32()
+    for i in 0..5 {
+        let g = (0.99 - i.to_f64() * 0.06) * 255.0
+        let b = (0.73 + i.to_f64() * 0.065) * 255.0
+        let col = ui.Color.srgb(77, g.to_u8(), if b > 255.0 { 255u8 } else { b.to_u8() }, 1.0)
+        let x0 = (i.to_f32() - 2.0) * 5.2
+        let hh = heights[i] * 0.5
+        let rx0 = cx + x0 * cos_a - (-hh) * sin_a
+        let ry0 = cy + x0 * sin_a + (-hh) * cos_a
+        let rx1 = cx + x0 * cos_a - hh * sin_a
+        let ry1 = cy + x0 * sin_a + hh * cos_a
+        c.line(
+            ui.canvas.Pt.new(rx0, ry0),
+            ui.canvas.Pt.new(rx1, ry1),
+            ui.canvas.StrokeStyle { width: 3.4, ink: col },
+        )
+    }
+}
+
+// Renders either Stacked Bars (using unlimited GPU PaintRects) or Smooth Bezier Line + Gradient Area
+// (using unlimited View.tris + chunked Bezier stroke canvases so 1m/5m @ 1Hz never hit CTX_TRIS/CTX_STROKES).
+pub fn draw_trace(
+    mut v: ui.View<Msg>,
+    key: str,
+    w_pt: f32,
+    h_pt: f32,
+    timeline: lilt_core.Timeline,
+    data: [Option<f64>],
+    color: ui.Color,
+    maximum: f64,
+    selected: Option<u64>,
+    small: bool,
+    layers: Option<Vec<Vec<f64>>>,
+) {
+    let margin: f32 = if small { 1.0 } else { 7.0 }
+    let w = if w_pt > 2.0 * margin { w_pt - 2.0 * margin } else { 0.0 }
+    let h = if h_pt > 2.0 * margin { h_pt - 2.0 * margin } else { 0.0 }
+
+    // Find peak index
+    let peak_idx: Option<u64> = .None
+    let peak_val = -1.0
+    for i in 0..data.len() {
+        if data[i] is .Some(val) {
+            if peak_idx.is_none() || val > peak_val {
+                peak_val = val
+                peak_idx = .Some(i)
+            }
+        }
+    }
+
+    // ---- Stacked bars mode (unlimited GPU PaintRects, zero CTX_TRIS limit) ----
+    if layers is .Some(lrows) {
+        if timeline.bar_edges.len() == lrows.len() + 1 {
+            v.stack(key, ui.Box { w: ui.Sizing.fixed(w_pt), h: ui.Sizing.fixed(h_pt) }) { mut v =>
+                if w <= 0.0 || h <= 0.0 { return }
+                if !small {
+                    paint_grid_lines(mut v, margin, w, h)
+                }
+
+                let sel_cutoff = selected ?? data.len()
+                let sel_outline: Option<(f32, f32)> = .None
+                let peak_dot: Option<(f32, f32)> = .None
+
+                for i in 0..lrows.len() {
+                    let bar = timeline.bar(i, w.to_f64(), small)
+                    let bx = margin + bar.0.to_f32()
+                    let bw = bar.1.to_f32()
+                    if bw <= 0.0 { continue }
+                    let opacity: f32 = if i > sel_cutoff { 0.32 } else { 0.90 }
+                    let y = margin + h
+                    let parts = lrows[i]
+                    for j in 0..parts.len() {
+                        let val = parts[j]
+                        if val > 0.0 {
+                            let raw_h = h * (val / maximum).to_f32()
+                            let avail = y - margin
+                            let bh = if raw_h < avail { raw_h } else { avail }
+                            if bh <= 0.0 { continue }
+                            y -= bh
+                            let rad: f32 = if small || bw < 4.0 {
+                                0.0
+                            } else if bh * 0.5 < 1.5 {
+                                bh * 0.5
+                            } else {
+                                1.5
+                            }
+                            let ink = layer_color(color, j).with_alpha(opacity)
+                            let _ = v.paint_rect(ui.PaintRect {
+                                at: ui.Rect { x: bx, y, w: bw, h: bh },
+                                fill: ink,
+                                radius: rad,
+                            })
+                        }
+                    }
+                    if selected == Option.Some(i) {
+                        sel_outline = .Some((bx, bw))
+                    } else if !small && peak_idx == Option.Some(i) {
+                        peak_dot = .Some((bx + bw * 0.5, y - 4.0))
+                    }
+                }
+
+                if peak_dot is .Some(pd) {
+                    let py = if pd.1 - 2.0 > 0.0 { pd.1 - 2.0 } else { 0.0 }
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect { x: pd.0 - 2.0, y: py, w: 4.0, h: 4.0 },
+                        fill: color,
+                        radius: 2.0,
+                    })
+                }
+                if sel_outline is .Some(so) {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect { x: so.0 - 0.5, y: margin, w: so.1 + 1.0, h },
+                        fill: ui.Color.clear(),
+                        radius: if so.1 >= 4.0 { 2.0 } else { 0.0 },
+                        border_w: 1.0,
+                        border_color: white_ink(),
+                    })
+                }
+            }
+            return
+        }
+    }
+
+    // ---- Smooth cubic-Bezier line chart + gradient area fill ----
+    let top_fill = color.with_alpha(0.23)
+    let bot_fill = color.with_alpha(0.015)
+    let bottom_y = margin + h
+
+    let area_tris: Vec<ui.engine.TriInst> = Vec.with_capacity(data.len() * 8)
+    let segs: Vec<BezierSeg> = Vec.with_capacity(data.len())
+    let solo_dots: Vec<ui.canvas.Pt> = []
+    let prev_pt: Option<ui.canvas.Pt> = .None
+    let run_len: u64 = 0
+    let peak_pt: Option<ui.canvas.Pt> = .None
+    let dot_pt: Option<ui.canvas.Pt> = .None
+    let target_dot = selected ?? (if data.len() > 0 { data.len() - 1 } else { 0 })
+
+    if w > 0.0 && h > 0.0 {
+        for i in 0..data.len() {
+            let .Some(val) = data[i] else {
+                if run_len == 1 {
+                    if prev_pt is .Some(p) { solo_dots.push(p) }
+                }
+                prev_pt = .None
+                run_len = 0
+                continue
+            }
+            let ratio = val / maximum
+            let clamped = if ratio > 1.0 { 1.0 } else if ratio < 0.0 { 0.0 } else { ratio }
+            let px = margin + timeline.positions[i].to_f32() * w
+            let py = margin + h * (1.0 - clamped.to_f32())
+            let pt = ui.canvas.Pt.new(px, py)
+            if prev_pt is .Some(p0) {
+                let mid_x = (p0.x + pt.x) * 0.5
+                let c1 = ui.canvas.Pt.new(mid_x, p0.y)
+                let c2 = ui.canvas.Pt.new(mid_x, pt.y)
+                // Area gradient under segment (4-subdivision smooth strip)
+                let qx0 = p0.x
+                let qy0 = p0.y
+                for s in 1..=4 {
+                    let t = s.to_f32() * 0.25
+                    let u = 1.0 - t
+                    let bx = u * u * u * p0.x + 3.0 * u * u * t * c1.x + 3.0 * u * t * t * c2.x + t * t * t * pt.x
+                    let by = u * u * u * p0.y + 3.0 * u * u * t * c1.y + 3.0 * u * t * t * c2.y + t * t * t * pt.y
+                    push_vgrad_quad(mut area_tris, qx0, qy0, bx, by, bottom_y, top_fill, bot_fill)
+                    qx0 = bx
+                    qy0 = by
+                }
+                segs.push(BezierSeg { p0, c1, c2, p3: pt })
+            }
+            prev_pt = .Some(pt)
+            run_len += 1
+            if peak_idx == Option.Some(i) { peak_pt = .Some(pt) }
+            if i == target_dot { dot_pt = .Some(pt) }
+        }
+        if run_len == 1 {
+            if prev_pt is .Some(p) { solo_dots.push(p) }
+        }
+    }
+
+    let line_st = ui.canvas.StrokeStyle { width: if small { 1.3 } else { 2.0 }, ink: color }
+
+    v.stack(key, ui.Box { w: ui.Sizing.fixed(w_pt), h: ui.Sizing.fixed(h_pt) }) { mut v =>
+        if w <= 0.0 || h <= 0.0 { return }
+        if !small {
+            paint_grid_lines(mut v, margin, w, h)
+        }
+
+        // 1. Gradient area fill via unlimited View.tris
+        if area_tris.len() > 0 {
+            v.stack("area", ui.Box { w: ui.Sizing.fixed(w_pt), h: ui.Sizing.fixed(h_pt) }) { mut v =>
+                v.tris(area_tris)
+            }
+        }
+
+        // 2. Smooth cubic-Bezier curve strokes chunked at <= 48 per canvas (each cubic emits up to 4 quadratic strokes < CTX_STROKES = 256)
+        let chunk_sz: u64 = 48
+        let start: u64 = 0
+        let chunk_idx: u64 = 0
+        while start < segs.len() {
+            let end = if start + chunk_sz < segs.len() { start + chunk_sz } else { segs.len() }
+            let lo = start
+            let hi = end
+            v.canvas_static("ln_$chunk_idx", ui.Size { w: w_pt, h: h_pt }) { mut c =>
+                for si in lo..hi {
+                    let sg = segs[si]
+                    c.cubic_bezier(sg.p0, sg.c1, sg.c2, sg.p3, line_st)
+                }
+            }
+            start = end
+            chunk_idx += 1
+        }
+
+        // 3. Rewind dim overlay, solo dots, peak hollow ring, and playhead cursor/dot
+        v.stack("ov", ui.Box { w: ui.Sizing.fixed(w_pt), h: ui.Sizing.fixed(h_pt) }) { mut v =>
+            for si in 0..solo_dots.len() {
+                let sp = solo_dots[si]
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect { x: sp.x - 1.5, y: sp.y - 1.5, w: 3.0, h: 3.0 },
+                    fill: color,
+                    radius: 1.5,
+                })
+            }
+
+            if selected is .Some(sel) {
+                if data.len() > 1 && sel < timeline.positions.len() {
+                    let sx = margin + timeline.positions[sel].to_f32() * w
+                    let dim_w = margin + w - sx
+                    if dim_w > 0.0 {
+                        let _ = v.paint_rect(ui.PaintRect {
+                            at: ui.Rect { x: sx, y: margin, w: dim_w, h },
+                            fill: ui.Color.srgb(15, 18, 23, 0.65),
+                        })
+                    }
+                }
+            }
+
+            if !small && selected != peak_idx {
+                if peak_pt is .Some(pp) {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect { x: pp.x - 3.75, y: pp.y - 3.75, w: 7.5, h: 7.5 },
+                        fill: ui.Color.srgb(20, 20, 20, 1.0),
+                        radius: 3.75,
+                        border_w: 1.5,
+                        border_color: color,
+                    })
+                }
+            }
+
+            if !small {
+                if dot_pt is .Some(dp) {
+                    if selected.is_some() {
+                        let _ = v.paint_rect(ui.PaintRect {
+                            at: ui.Rect { x: dp.x, y: margin, w: 1.0, h },
+                            fill: color.with_alpha(0.65),
+                        })
+                    }
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect { x: dp.x - 7.0, y: dp.y - 7.0, w: 14.0, h: 14.0 },
+                        fill: color.with_alpha(0.22),
+                        radius: 7.0,
+                    })
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect { x: dp.x - 4.0, y: dp.y - 4.0, w: 8.0, h: 8.0 },
+                        fill: color,
+                        radius: 4.0,
+                    })
+                }
+            }
+        }
+    }
+}

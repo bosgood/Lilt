@@ -1,0 +1,363 @@
+namespace lilt_app
+
+priv fn compute_tz_offset_s() -> i64 needs { MacShell } {
+    // Compare local HH:MM:SS from localtime_r against UTC at epoch 86400*10000
+    let probe: f64 = 1700000000.0
+    let local_s = format_clock_str(probe)
+    let b: [u8] = local_s
+    if b.len() < 8 { return 0 }
+    let zero: u8 = '0'
+    let lh = ((b[0] - zero).to_i64()) * 10 + (b[1] - zero).to_i64()
+    let lm = ((b[3] - zero).to_i64()) * 10 + (b[4] - zero).to_i64()
+    let ls = ((b[6] - zero).to_i64()) * 10 + (b[7] - zero).to_i64()
+    let local_day = lh * 3600 + lm * 60 + ls
+    let utc_day = 1700000000 % 86400
+    let diff = local_day - utc_day
+    if diff > 43200 { diff - 86400 } else if diff < -43200 { diff + 86400 } else { diff }
+}
+
+priv fn update(
+    mut s: AppState,
+    move msg: Msg,
+    mut cmds: ui.Cmds<Msg>,
+) needs { lilt_core.Probe, std.sys.Process, MacShell } {
+    match move msg {
+        Msg.SampleTick => {
+            s.sample_once()
+        },
+        Msg.Reanchor => {
+            s.reanchor_ns = .None
+            if s.panel_open {
+                let _ = s.refresh_anchor()
+            }
+        },
+        Msg.StatusBarClicked => {
+            let _ = MacShell.statusbar_poll_click()
+            s.panel_open = !s.panel_open
+            s.settings_open = false
+            s.context_target = .None
+            if s.panel_open {
+                let _ = s.refresh_anchor()
+            } else {
+                s.history.resume()
+                s.pinned = false
+                s.last_scrub_pick = .None
+            }
+        },
+        Msg.SelectMetric(m) => {
+            s.metric = m
+            s.settings_open = false
+            s.context_target = .None
+        },
+        Msg.SetMenuMetric(m) => {
+            s.menu_metric = m
+            MacShell.prefs_set_int(c"metricIndex", m.index().to_i32())
+            s.sync_status_bar()
+            s.settings_open = false
+        },
+        Msg.ToggleBars => {
+            s.bars = !s.bars
+            MacShell.prefs_set_bool(c"stackedBars", if s.bars { 1 } else { 0 })
+        },
+        Msg.SetBars(b) => {
+            s.bars = b
+            MacShell.prefs_set_bool(c"stackedBars", if b { 1 } else { 0 })
+            s.settings_open = false
+        },
+        Msg.SetSpan(sp) => {
+            s.history.resume()
+            s.span = sp
+        },
+        Msg.TogglePin => {
+            s.pinned = !s.pinned
+        },
+        Msg.TogglePause => {
+            if s.is_paused() {
+                s.history.resume()
+                s.last_scrub_pick = .None
+            } else {
+                let range = s.shown_indices()
+                if range.1 > 0 {
+                    s.history.inspect((range.1 - 1).to_i64())
+                }
+            }
+        },
+        Msg.Scrub(offset) => {
+            let range = s.shown_indices()
+            let count = if range.1 > range.0 { range.1 - range.0 } else { 0 }
+            if count > 0 {
+                // Trigger haptic alignment when snapping onto the peak
+                let peak_val = -1.0
+                let peak_off: Option<u64> = .None
+                for off in 0..count {
+                    if s.frame_at(range.0 + off) is .Some(fr) {
+                        if fr.value(s.metric, s.show_devices) is .Some(v) {
+                            if peak_off.is_none() || v > peak_val {
+                                peak_val = v
+                                peak_off = .Some(off)
+                            }
+                        }
+                    }
+                }
+                if Option.Some(offset) != s.last_scrub_pick && Option.Some(offset) == peak_off {
+                    MacShell.haptic_align()
+                }
+                s.last_scrub_pick = .Some(offset)
+                s.history.inspect((range.0 + offset).to_i64())
+            }
+        },
+        Msg.Resume => {
+            s.history.resume()
+            s.last_scrub_pick = .None
+        },
+        Msg.StepHistory(delta) => {
+            let range = s.shown_indices()
+            let total = range.1
+            if total == 0 { return }
+            let cur = if s.is_paused() { s.history.index.to_i64() } else { (total - 1).to_i64() }
+            let next = cur + delta
+            if next >= total.to_i64() {
+                s.history.resume()
+                s.last_scrub_pick = .None
+            } else {
+                let floor = range.0.to_i64()
+                s.history.inspect(if next < floor { floor } else { next })
+            }
+        },
+        Msg.SetHardwareScope(physical) => {
+            if s.metric is .Disk {
+                s.show_devices = physical
+                s.sync_status_bar()
+            } else {
+                s.show_interfaces = physical
+            }
+        },
+        Msg.ToggleSettings => {
+            s.settings_open = !s.settings_open
+            s.context_target = .None
+        },
+        Msg.ToggleLoginItem => {
+            let rc = MacShell.toggle_login_item()
+            if rc < 0 {
+                s.message = .Some("Login item unavailable. Move Lilt to Applications and try again.")
+            }
+            s.login_enabled = MacShell.login_item_enabled() != 0
+            s.settings_open = false
+        },
+        Msg.OpenActivityMonitor => {
+            if MacShell.open_activity_monitor() == 0 {
+                s.message = .Some("Couldn’t locate Activity Monitor.")
+            }
+        },
+        Msg.OpenRowContext { name, pid } => {
+            s.settings_open = false
+            s.context_target = .Some(ContextTarget { name, pid })
+        },
+        Msg.CloseOverlays => {
+            s.settings_open = false
+            s.context_target = .None
+        },
+        Msg.CopyName(name) => {
+            copy_text(name)
+            s.context_target = .None
+        },
+        Msg.CopyPid(pid) => {
+            copy_text("$pid")
+            s.context_target = .None
+        },
+        Msg.DismissMessage => {
+            s.message = .None
+        },
+        Msg.EscapeKey => {
+            if s.settings_open || s.context_target.is_some() {
+                s.settings_open = false
+                s.context_target = .None
+            } else if s.is_paused() {
+                s.history.resume()
+                s.last_scrub_pick = .None
+            } else if !s.pinned {
+                s.panel_open = false
+            }
+        },
+        Msg.PanelClosed => {
+            if !s.pinned {
+                s.panel_open = false
+                s.settings_open = false
+                s.context_target = .None
+                s.history.resume()
+                s.last_scrub_pick = .None
+            }
+        },
+        Msg.Quit => {
+            cmds.quit()
+        },
+    }
+}
+
+@derive(Copy, std.Json)
+struct UiFrameBench {
+    iterations: u64
+    p50_us: f64
+    p95_us: f64
+    p99_us: f64
+    mean_us: f64
+    allocs_per_frame: f64
+    phys_footprint_bytes: u64
+}
+
+@derive(std.Json)
+struct UiBenchOut {
+    ui_frame_live_line: UiFrameBench
+    ui_frame_stacked_bars: UiFrameBench
+}
+
+priv fn bench_ui_mode(bars: bool, rewind: bool) -> UiFrameBench needs { lilt_core.Probe } {
+    let state = AppState.make_preview_state()
+    state.bars = bars
+    if rewind { state.history.inspect(12) }
+    let shell = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(512u64, 422.0, 616.0)
+
+    // Warm up 10 frames
+    for _ in 0..10 {
+        scene.invalidate()
+        let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+            draw_panel(st, mut v)
+        }
+    }
+
+    let iters: u64 = 100
+    let samples: Vec<f64> = Vec.with_capacity(iters)
+    let sum = 0.0
+    let a0 = std.perf.heap_allocs()
+    for _ in 0..iters {
+        scene.invalidate()
+        let t0 = std.perf.now_ns()
+        let _ = scene.step_outline_with(state, mut shell, ui.OutlineText {}) { st, mut v =>
+            draw_panel(st, mut v)
+        }
+        let t1 = std.perf.now_ns()
+        let us = (t1 - t0).to_f64() / 1000.0
+        samples.push(us)
+        sum += us
+    }
+    let a1 = std.perf.heap_allocs()
+    let ad = if a1 >= a0 { a1 - a0 } else { 0 }
+    std.perf.stats.sort_f64(mut samples)
+    let sv = samples.view_of()
+    UiFrameBench {
+        iterations: iters,
+        p50_us: sv[49],
+        p95_us: sv[94],
+        p99_us: sv[98],
+        mean_us: sum / iters.to_f64(),
+        allocs_per_frame: ad.to_f64() / iters.to_f64(),
+        phys_footprint_bytes: lilt_core.Probe.self_phys_footprint(),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { lilt_core.Probe } {
+            let args = std.os.args()
+            let show_on_launch = false
+            let bench_ui = false
+            let validate_gpu = false
+            for a in args {
+                if a == "--show" { show_on_launch = true }
+                if a == "--bench-ui" { bench_ui = true }
+                if a == "--validate-gpu" { validate_gpu = true }
+            }
+            if validate_gpu {
+                return run_validate_gpu()
+            }
+            if bench_ui {
+                let res = UiBenchOut {
+                    ui_frame_live_line: bench_ui_mode(false, false),
+                    ui_frame_stacked_bars: bench_ui_mode(true, true),
+                }
+                try {
+                    let encoded = std.json.encode(res)
+                    let pretty = std.json.format_pretty(encoded)?
+                    std.sys.Stdio.write_out(pretty)?
+                    std.sys.Stdio.write_out("\n")?
+                    return 0
+                } catch {
+                    std.sys.IoError { .. } | std.json.Bad { .. } => return 1,
+                }
+            }
+            provide { MacShell } {
+                provide { ui.WindowHost } {
+                    let status_fd = MacShell.statusbar_init()
+                    let bars = MacShell.prefs_get_bool(c"stackedBars") != 0
+                    let menu_m = metric_from_int(MacShell.prefs_get_int(c"metricIndex", 0))
+                    let login_on = MacShell.login_item_enabled() != 0
+                    let tz = compute_tz_offset_s()
+
+                    let state = AppState {
+                        history: lilt_core.History.new(),
+                        collector: lilt_core.Collector.new(),
+                        previous: .None,
+                        last_sample_date: -1.0e12,
+                        tick_s: lilt_core.Probe.seconds_per_tick(),
+                        processor_count: lilt_core.Probe.processor_count(),
+                        tz_offset_s: tz,
+                        bars,
+                        menu_metric: menu_m,
+                        login_enabled: login_on,
+                        panel_open: show_on_launch,
+                        status_fd,
+                    }
+                    state.sync_status_bar()
+                    state.sample_once()
+                    let anchored = state.refresh_anchor()
+                    if show_on_launch && !anchored {
+                        state.reanchor_ns = .Some(ui.WindowHost.now_ns() + 120_000_000)
+                    }
+
+                    let runner = ui.app.Runner.open<PanelWin, Msg>()
+                    defer runner.close()
+                    let dock_hidden = false
+
+                    while runner.next(
+                        mut state,
+                        { st, mut sh =>
+                            let spec = ui.app.WindowSpec {
+                                kind: ui.app.WindowKind.FloatingPanel {
+                                    size: ui.Size { w: 422.0, h: 616.0 },
+                                    origin: .Some(st.panel_origin),
+                                    focus: ui.PanelFocus.NonActivating,
+                                    close: ui.app.ClosePolicy.Hide,
+                                    visible: st.panel_open,
+                                },
+                                theme: .Dark,
+                                capacity: 512u64,
+                            }
+                            sh.window_with(PanelWin.Main, "Lilt", spec)
+                            sh.on_close(Msg.PanelClosed)
+                            sh.on_quit(Msg.Quit)
+                            sh.every("sample", std.time.seconds(1), Msg.SampleTick)
+                            if st.reanchor_ns is .Some(deadline) {
+                                sh.at("reanchor", deadline, Msg.Reanchor)
+                            }
+                            if st.status_fd >= 0 {
+                                sh.fd(st.status_fd, Msg.StatusBarClicked)
+                            }
+                        },
+                        { _wid, st, mut v => draw_panel(st, mut v) },
+                        { mut st, move msg, mut cmds => update(mut st, move msg, mut cmds) },
+                    ) {
+                        if !dock_hidden {
+                            let h = runner.window_handle(PanelWin.Main)
+                            if h != 0u64 {
+                                let _ = ui.WindowHost.set_dock_icon_visible(h, 0u64)
+                                dock_hidden = true
+                            }
+                        }
+                    }
+                    0
+                }
+            }
+        }
+    }
+}
