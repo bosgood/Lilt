@@ -2,8 +2,6 @@
 <h1 align="center">Lilt</h1>
 <p align="center"><strong>Rewind a slowdown from your Mac’s menu bar.</strong></p>
 <p align="center">
-  <a href="https://github.com/gabe-ochoa/Lilt/actions/workflows/ci.yml"><img alt="macOS build and tests" src="https://github.com/gabe-ochoa/Lilt/actions/workflows/ci.yml/badge.svg"></a>
-  <br>
   <a href="#build-and-run">Build and run</a> · <a href="docs/metrics.md">How measurements work</a> · <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
