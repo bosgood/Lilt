@@ -10,9 +10,10 @@
 Your Mac stalls for ten seconds. By the time you open Activity Monitor, the spike is gone. Lilt keeps five minutes of readings with the process rankings from each sample. Click **Peak** to see what was busy, then switch metrics without losing the moment.
 
 <p align="center">
-  <img src="docs/images/Live.png" width="47%" alt="Lilt showing a live CPU chart and ranked processes">
-  <img src="docs/images/Rewind.png" width="47%" alt="Rewind at 9:00:24 showing Xcode using 3.34 CPU cores">
-  <br><sub>Live and rewind views with sample data.</sub>
+  <img src="docs/images/Live.png" width="31%" alt="Lilt showing a live CPU chart and ranked processes">
+  <img src="docs/images/Rewind.png" width="31%" alt="Rewind at 09:00:24 showing Xcode using 3.34 CPU cores">
+  <img src="docs/images/Bars.png" width="31%" alt="Stacked bars view at 09:00:24 separating user and system CPU">
+  <br><sub>Live, rewind, and stacked bar views with sample data.</sub>
 </p>
 
 ## Build and run
