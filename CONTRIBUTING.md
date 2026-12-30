@@ -18,7 +18,7 @@ Build on macOS with a recent Swift 6 toolchain. Fork the repository, create a to
 
 ## Where changes go
 
-* `Sources/Probe.c` reads Mach, process and I/O Registry counters. Keep ownership of buffers and handles explicit.
+* `Sources/Probe.swift` reads Mach, process and I/O Registry counters. Keep ownership of buffers and handles explicit. `Sources/Probe.h` holds only the struct layouts.
 * `Sources/Traffic.swift` collects network summaries and device counters. Avoid collecting endpoints, file paths or command arguments.
 * `Sources/Model.swift` calculates intervals and retains the corresponding rankings. Exercise missing readings, counter resets and PID reuse when changing collectors.
 * `Sources/App.swift` owns the sampling queue and status item. `Sources/Panel.swift` renders the selected sample.
