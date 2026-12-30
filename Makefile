@@ -65,3 +65,17 @@ intel:
 	mkdir -p $(BUILD)
 	swiftc -target x86_64-apple-macos14.0 -swift-version 5 -O -module-cache-path $(BUILD)/cache -import-objc-header Sources/Probe.h -framework IOKit Sources/*.swift -o $(BUILD)/Lilt-intel
 	lipo $(BUILD)/Lilt-intel -verify_arch x86_64
+
+# Swift code that the Blood packages link as static libraries. Run this before
+# any `blood build` or `blood test`.
+NATIVE = swiftc $(FLAGS) -wmo -parse-as-library -emit-library -static
+.PHONY: blood-native
+blood-native: blood/core/lib/libLiltProbe.a blood/app/lib/libLiltShell.a
+
+blood/core/lib/libLiltProbe.a: Sources/Probe.swift blood/core/native/Platform.swift Sources/Probe.h Makefile
+	mkdir -p $(@D)
+	$(NATIVE) -module-name LiltProbe $(filter %.swift,$^) -o $@
+
+blood/app/lib/libLiltShell.a: blood/app/native/StatusBar.swift Makefile
+	mkdir -p $(@D)
+	$(NATIVE) -module-name LiltShell $(filter %.swift,$^) -o $@
